@@ -8,20 +8,19 @@
  * A remoção é LÓGICA (`removido = true`) e a versão continua subindo: uma nova inclusão do mesmo
  * código nunca volta para a versão 1, então uma tela aberta antes da remoção recebe 409.
  *
- * Tipo do valor (30/11/2026): mora na tabela nova `precificacao_custos_manuais_tipo_valor`, gravada
- * na MESMA transação. Sem linha lá = `NOTA` (registro antigo). A tabela antiga exige UF e tipo de
- * fornecedor (NOT NULL, sem ALTER no banco da produção): no custo LÍQUIDO grava a UF "XX" como marca
- * de "sem dados fiscais" — e uma linha com "XX" que não esteja marcada como LÍQUIDO é recusada na
- * leitura (nunca vira uma compra de UF inventada).
+ * Tipo do valor (30/11/2026): coluna `tipo_valor` da própria tabela (`NOTA` nos registros antigos).
+ * No custo LÍQUIDO os dados fiscais da compra ficam nulos; um CHECK do banco garante a consistência
+ * (NOTA com os dados obrigatórios da compra, LÍQUIDO com todos nulos). A coluna `valor_nota` guarda
+ * o valor dos DOIS tipos (o nome é do tempo em que só havia o valor da nota).
  */
 
 import type { PoolClient } from 'pg';
 import { obterPool } from '../db.js';
 import { ErroConflito } from '../validacao.js';
-import type { TipoFornecedor, Uf } from './calculo.js';
+import { UFS, type TipoFornecedor, type Uf } from './calculo.js';
 import type { CustoManual } from './custoManual.js';
 import { numeroDoBanco } from './parametrosFiscaisRepositorio.js';
-import { garantirEsquemaPrecificacao, nomeTabelaCustosManuais, nomeTabelaCustosManuaisHistorico, nomeTabelaCustosManuaisTipoValor } from './schema.js';
+import { garantirEsquemaPrecificacao, nomeTabelaCustosManuais, nomeTabelaCustosManuaisHistorico } from './schema.js';
 
 export type CustoManualSalvo = CustoManual & {
   versao: number;
@@ -32,23 +31,17 @@ export type CustoManualSalvo = CustoManual & {
 interface LinhaCusto {
   codigo: string;
   valor_nota: string | null;
-  uf_fornecedor: string;
-  diferimento_pta: boolean;
-  mercadoria_importada: boolean;
-  tipo_fornecedor: string;
+  uf_fornecedor: string | null;
+  diferimento_pta: boolean | null;
+  mercadoria_importada: boolean | null;
+  tipo_fornecedor: string | null;
   ipi_percentual: string | null;
   versao: number;
   removido: boolean;
   atualizado_em: Date;
   atualizado_por_nome: string;
-  /** Da tabela do tipo de valor (LEFT JOIN): `null` = registro antigo = NOTA. */
-  tipo_valor: string | null;
+  tipo_valor: string;
 }
-
-/** UF gravada na coluna NOT NULL da tabela antiga quando o custo é LÍQUIDO (sem dados fiscais). */
-const UF_SEM_DADOS_FISCAIS = 'XX';
-/** Tipo de fornecedor gravado na coluna NOT NULL (com CHECK) quando o custo é LÍQUIDO — nunca lido. */
-const TIPO_FORNECEDOR_SEM_DADOS = 'COMERCIO';
 
 function linhaParaCusto(l: LinhaCusto): CustoManualSalvo {
   const comum = {
@@ -58,19 +51,23 @@ function linhaParaCusto(l: LinhaCusto): CustoManualSalvo {
     atualizadoEm: l.atualizado_em.toISOString(),
     atualizadoPor: l.atualizado_por_nome,
   };
-  const tipo = l.tipo_valor ?? 'NOTA';
+  const tipo = l.tipo_valor;
   if (tipo === 'LIQUIDO') {
     return { ...comum, tipoValor: 'LIQUIDO', ufFornecedor: null, diferimentoPta: null, mercadoriaImportada: null, tipoFornecedor: null, ipiPercentual: null };
   }
   if (tipo !== 'NOTA') throw new Error(`Tipo de valor desconhecido no custo manual de ${l.codigo}: "${tipo}".`);
-  const uf = l.uf_fornecedor.trim();
-  if (uf === UF_SEM_DADOS_FISCAIS) {
-    throw new Error(`Custo manual de ${l.codigo} sem dados fiscais, mas não marcado como custo líquido — registro inconsistente no banco.`);
+  // O CHECK do banco já impede; conferido de novo para nunca virar uma compra com dado inventado.
+  if (l.uf_fornecedor === null || l.diferimento_pta === null || l.mercadoria_importada === null || l.tipo_fornecedor === null) {
+    throw new Error(`Custo manual de ${l.codigo} marcado como valor da nota, mas sem os dados fiscais da compra — registro inconsistente no banco.`);
+  }
+  // UF fora da lista (ex.: a marca "XX" de uma versão antiga) é recusada, nunca vira compra.
+  if (!(UFS as readonly string[]).includes(l.uf_fornecedor.trim())) {
+    throw new Error(`Custo manual de ${l.codigo} com UF do fornecedor inválida no banco ("${l.uf_fornecedor.trim()}") — registro inconsistente.`);
   }
   return {
     ...comum,
     tipoValor: 'NOTA',
-    ufFornecedor: uf as Uf,
+    ufFornecedor: l.uf_fornecedor.trim() as Uf,
     diferimentoPta: l.diferimento_pta,
     mercadoriaImportada: l.mercadoria_importada,
     tipoFornecedor: l.tipo_fornecedor as TipoFornecedor,
@@ -78,12 +75,12 @@ function linhaParaCusto(l: LinhaCusto): CustoManualSalvo {
   };
 }
 
-/** Colunas da tabela antiga, na ordem fixa do INSERT e do UPDATE. */
-const COLUNAS = ['valor_nota', 'uf_fornecedor', 'diferimento_pta', 'mercadoria_importada', 'tipo_fornecedor', 'ipi_percentual'] as const;
+/** Colunas gravadas, na ordem fixa do INSERT e do UPDATE. */
+const COLUNAS = ['tipo_valor', 'valor_nota', 'uf_fornecedor', 'diferimento_pta', 'mercadoria_importada', 'tipo_fornecedor', 'ipi_percentual'] as const;
 
 function valoresDasColunas(c: CustoManual): Array<string | number | boolean | null> {
-  if (c.tipoValor === 'LIQUIDO') return [c.valor, UF_SEM_DADOS_FISCAIS, false, false, TIPO_FORNECEDOR_SEM_DADOS, null];
-  return [c.valor, c.ufFornecedor, c.diferimentoPta, c.mercadoriaImportada, c.tipoFornecedor, c.ipiPercentual];
+  if (c.tipoValor === 'LIQUIDO') return ['LIQUIDO', c.valor, null, null, null, null, null];
+  return ['NOTA', c.valor, c.ufFornecedor, c.diferimentoPta, c.mercadoriaImportada, c.tipoFornecedor, c.ipiPercentual];
 }
 
 /** Campos da API que entram no histórico, na ordem em que aparecem. */
@@ -122,14 +119,13 @@ export function diferencasCusto(atual: CustoManual | null, novo: CustoManual | n
   return saida;
 }
 
-/** SELECT da tabela antiga com o tipo de valor ao lado (sem linha = registro antigo = NOTA). */
 function selectCustos(): string {
-  return `SELECT c.*, t.tipo_valor FROM ${nomeTabelaCustosManuais()} c LEFT JOIN ${nomeTabelaCustosManuaisTipoValor()} t ON t.codigo = c.codigo`;
+  return `SELECT c.* FROM ${nomeTabelaCustosManuais()} c`;
 }
 
 /** Linha travada (FOR UPDATE), ativa ou removida — ou `null` se o código nunca foi salvo. */
 async function lerComTrava(cliente: Pick<PoolClient, 'query'>, codigo: string): Promise<{ custo: CustoManualSalvo; removido: boolean } | null> {
-  const { rows } = await cliente.query<LinhaCusto>(`${selectCustos()} WHERE c.codigo = $1 FOR UPDATE OF c`, [codigo]);
+  const { rows } = await cliente.query<LinhaCusto>(`${selectCustos()} WHERE c.codigo = $1 FOR UPDATE`, [codigo]);
   const linha = rows[0];
   return linha === undefined ? null : { custo: linhaParaCusto(linha), removido: linha.removido };
 }
@@ -227,12 +223,6 @@ export async function salvarCustoManual(
         [custo.codigo, ...valores, usuario.id, usuario.nome],
       );
     }
-    // Tipo do valor na tabela nova, na mesma transação (sempre gravado: vale também para o NOTA).
-    await cliente.query(
-      `INSERT INTO ${nomeTabelaCustosManuaisTipoValor()} (codigo, tipo_valor) VALUES ($1, $2)
-       ON CONFLICT (codigo) DO UPDATE SET tipo_valor = EXCLUDED.tipo_valor`,
-      [custo.codigo, custo.tipoValor],
-    );
     await registrarHistorico(cliente, custo.codigo, alteracoes, usuario);
     const salvo = await lerComTrava(cliente, custo.codigo);
     if (salvo === null) throw new Error(`Custo manual de ${custo.codigo} não encontrado logo após gravar.`);

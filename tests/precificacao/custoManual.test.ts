@@ -241,6 +241,11 @@ describe('custo manual LÍQUIDO (decisão de 30/11/2026: "igual ao custo médio 
     ipiPercentual: null,
   });
 
+  it('conflito: tolerância na 6ª casa (o que o custo manual guarda) — nCMC com 7+ casas igual ao digitado não é conflito', () => {
+    expect(resolverCustoItem({ codigo: 'MP00000045', custoOmie: 12.3456789, manualSalvo: manualLiquido(12.345679), manualSimulacao: null }).conflito).toBeNull();
+    expect(resolverCustoItem({ codigo: 'MP00000045', custoOmie: 12.3456789, manualSalvo: manualLiquido(12.3457), manualSimulacao: null }).conflito).not.toBeNull();
+  });
+
   it('resolução: vale o líquido salvo, sem dados fiscais; o tipo do valor vai junto', () => {
     expect(resolverCustoItem({ codigo: 'MP00000045', custoOmie: null, manualSalvo: manualLiquido(15.7), manualSimulacao: null })).toMatchObject({
       origem: 'MANUAL_SALVO',

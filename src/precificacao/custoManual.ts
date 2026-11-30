@@ -297,8 +297,12 @@ export interface CustoResolvido {
 
 const dinheiro = (v: number): string => `R$ ${v.toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 6 })}`;
 
-/** Diferença acima disto é "valor diferente" (abaixo é ruído de ponto flutuante). */
-const TOLERANCIA_CONFLITO = 1e-9;
+/**
+ * Diferença acima disto é "valor diferente". 1e-6 = a última casa que o custo manual guarda
+ * (NUMERIC(18,6), no máximo 6 casas na validação): um custo líquido digitado igual a um nCMC de 7+
+ * casas nunca fica "diferente" para sempre.
+ */
+const TOLERANCIA_CONFLITO = 1e-6;
 
 export function resolverCustoItem(entrada: EntradaResolucaoCusto): CustoResolvido {
   const codigo = validarCodigoComponente(entrada.codigo);

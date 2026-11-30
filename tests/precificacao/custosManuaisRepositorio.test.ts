@@ -182,19 +182,69 @@ describe.skipIf(!NO_BANCO_ISOLADO)('custo manual LÍQUIDO no banco (tabela nova 
     expect(deVolta.custo).toMatchObject({ ...liquido(15.7), versao: 3 });
   });
 
-  it('registro antigo (sem linha na tabela do tipo) é lido como NOTA', async () => {
-    const { salvarCustoManual, obterCustosManuais } = await importarRepositorio();
+  /** Cria a tabela de custos manuais como ela estava ANTES da coluna (e a tabela separada do commit 0083a5b). */
+  async function criarTabelasAntigas(): Promise<{ custos: string; separada: string }> {
     const { obterPool } = await import('../../src/db.js');
-    await salvarCustoManual(custo(), null, OPERADOR);
-    await obterPool().query(`DELETE FROM ${process.env.PRECIFICACAO_CUSTOS_MANUAIS_TIPO_VALOR_TABELA}`);
-    expect((await obterCustosManuais(['MP00000045'])).get('MP00000045')).toMatchObject({ tipoValor: 'NOTA', ufFornecedor: 'MG', tipoFornecedor: 'INDUSTRIA_NORMAL' });
+    const custos = process.env.PRECIFICACAO_CUSTOS_MANUAIS_TABELA!;
+    const separada = process.env.PRECIFICACAO_CUSTOS_MANUAIS_TIPO_VALOR_TABELA!;
+    await obterPool().query(`
+      CREATE TABLE ${custos} (
+        codigo TEXT PRIMARY KEY,
+        valor_nota NUMERIC(18,6) NULL CHECK (valor_nota IS NULL OR valor_nota > 0),
+        uf_fornecedor CHAR(2) NOT NULL,
+        diferimento_pta BOOLEAN NOT NULL,
+        mercadoria_importada BOOLEAN NOT NULL,
+        tipo_fornecedor TEXT NOT NULL CHECK (tipo_fornecedor IN ('INDUSTRIA_NORMAL', 'SIMPLES_NACIONAL', 'COMERCIO')),
+        ipi_percentual NUMERIC(7,4) NULL CHECK (ipi_percentual IS NULL OR (ipi_percentual >= 0 AND ipi_percentual < 100)),
+        versao INTEGER NOT NULL DEFAULT 1,
+        removido BOOLEAN NOT NULL DEFAULT false,
+        atualizado_em TIMESTAMPTZ NOT NULL DEFAULT now(),
+        atualizado_por_id TEXT NOT NULL,
+        atualizado_por_nome TEXT NOT NULL
+      )`);
+    await obterPool().query(`CREATE TABLE ${separada} (codigo TEXT PRIMARY KEY, tipo_valor TEXT NOT NULL CHECK (tipo_valor IN ('LIQUIDO', 'NOTA')))`);
+    await obterPool().query(
+      `INSERT INTO ${custos} (codigo, valor_nota, uf_fornecedor, diferimento_pta, mercadoria_importada, tipo_fornecedor, ipi_percentual, atualizado_por_id, atualizado_por_nome)
+       VALUES ('MP00000001', 3.5, 'MG', true, false, 'INDUSTRIA_NORMAL', 12, 'u-1', 'Operador Teste'),
+              ('MP00000002', 15.7, 'XX', false, false, 'COMERCIO', NULL, 'u-1', 'Operador Teste'),
+              ('MP00000003', 8, 'SP', false, false, 'SIMPLES_NACIONAL', NULL, 'u-1', 'Operador Teste')`,
+    );
+    await obterPool().query(`INSERT INTO ${separada} VALUES ('MP00000002', 'LIQUIDO'), ('MP00000003', 'NOTA')`);
+    return { custos, separada };
+  }
+
+  it('migração: registro antigo vira NOTA; o LÍQUIDO da tabela separada (UF "XX") vira a coluna, com os dados fiscais nulos', async () => {
+    await criarTabelasAntigas();
+    const { obterCustosManuais, salvarCustoManual } = await importarRepositorio();
+    const lidos = await obterCustosManuais(['MP00000001', 'MP00000002', 'MP00000003']);
+    expect(lidos.get('MP00000001')).toMatchObject({ tipoValor: 'NOTA', valor: 3.5, ufFornecedor: 'MG', diferimentoPta: true, tipoFornecedor: 'INDUSTRIA_NORMAL', ipiPercentual: 12, versao: 1 });
+    expect(lidos.get('MP00000002')).toMatchObject({ ...liquido(15.7), codigo: 'MP00000002', versao: 1 });
+    expect(lidos.get('MP00000003')).toMatchObject({ tipoValor: 'NOTA', ufFornecedor: 'SP', tipoFornecedor: 'SIMPLES_NACIONAL' });
+    // Depois da migração, a tabela antiga aceita gravar um LÍQUIDO novo (UF etc. nulos).
+    const novo = await salvarCustoManual({ ...liquido(9), codigo: 'MP00000004' }, null, OPERADOR);
+    expect(novo.custo).toMatchObject({ tipoValor: 'LIQUIDO', valor: 9, ufFornecedor: null });
   });
 
-  it('linha marcada "sem dados fiscais" que perdeu o tipo LÍQUIDO: recusada na leitura (nunca vira compra de UF inventada)', async () => {
-    const { salvarCustoManual, obterCustosManuais } = await importarRepositorio();
+  it('migração é idempotente: rodar de novo não muda nada (nem desfaz uma troca posterior para NOTA)', async () => {
+    await criarTabelasAntigas();
+    const primeira = await importarRepositorio();
+    await primeira.salvarCustoManual({ ...custo({ codigo: 'MP00000002', valor: 15.7 }) }, 1, OPERADOR);
+    // Nova instância (cold start): o esquema roda de novo; a tabela separada ainda diz LÍQUIDO.
+    const segunda = await importarRepositorio();
+    expect((await segunda.obterCustosManuais(['MP00000002'])).get('MP00000002')).toMatchObject({ tipoValor: 'NOTA', ufFornecedor: 'MG', versao: 2 });
+  });
+
+  it('o CHECK do banco recusa linha inconsistente (NOTA sem UF ou com a marca XX, LÍQUIDO com dado fiscal)', async () => {
+    const { salvarCustoManual } = await importarRepositorio();
     const { obterPool } = await import('../../src/db.js');
-    await salvarCustoManual(liquido(15.7), null, OPERADOR);
-    await obterPool().query(`DELETE FROM ${process.env.PRECIFICACAO_CUSTOS_MANUAIS_TIPO_VALOR_TABELA}`);
-    await expect(obterCustosManuais(['MP00000045'])).rejects.toThrow(/sem dados fiscais, mas não marcado como custo líquido/);
+    const tabela = process.env.PRECIFICACAO_CUSTOS_MANUAIS_TABELA!;
+    await salvarCustoManual(custo(), null, OPERADOR);
+    await expect(obterPool().query(`UPDATE ${tabela} SET uf_fornecedor = NULL`)).rejects.toThrow();
+    // A marca "XX" de uma versão antiga nunca fica como NOTA (Preview antigo gravando por cima falha).
+    await expect(obterPool().query(`UPDATE ${tabela} SET uf_fornecedor = 'XX'`)).rejects.toThrow();
+    await expect(obterPool().query(`UPDATE ${tabela} SET tipo_valor = 'LIQUIDO'`)).rejects.toThrow();
+    await salvarCustoManual({ ...liquido(15.7), codigo: 'MP00000046' }, null, OPERADOR);
+    await expect(obterPool().query(`UPDATE ${tabela} SET ipi_percentual = 5 WHERE codigo = 'MP00000046'`)).rejects.toThrow();
   });
 });
+
