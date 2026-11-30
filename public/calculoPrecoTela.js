@@ -217,7 +217,9 @@ export function inicializarCalculoPreco() {
             if (item.conflito !== null) {
                 const select = document.createElement('select');
                 select.setAttribute('aria-label', `Custo a usar no item ${item.codigo}`);
-                select.append(new Option(`Manual (${reais(item.conflito.valorManualLiquido)} líquido)`, 'MANUAL'), new Option(`Omie (${reais(item.conflito.valorOmie)})`, 'OMIE'));
+                select.append(new Option(item.conflito.tipoValorManual === 'NOTA' && item.conflito.valorManualLiquido === item.conflito.valorManual
+                    ? `Manual (${reais(item.conflito.valorManual)} com impostos, sem crédito)`
+                    : `Manual (${reais(item.conflito.valorManualLiquido)} líquido)`, 'MANUAL'), new Option(`Omie (${reais(item.conflito.valorOmie)})`, 'OMIE'));
                 select.value = item.conflito.escolhido;
                 select.addEventListener('change', () => {
                     escolhas[item.codigo.toUpperCase()] = select.value;
