@@ -30,7 +30,8 @@ function dados(componentes: Record<string, Partial<ComponenteOmie>>, ncmProduto:
 
 const manual = (codigo: string, sobrescrever: Partial<CustoManual> = {}): CustoManual => ({
   codigo,
-  valorNota: 112,
+  tipoValor: 'NOTA',
+  valor: 112,
   ufFornecedor: 'SP',
   diferimentoPta: false,
   mercadoriaImportada: false,
@@ -112,7 +113,7 @@ describe('montagem do custo (etapa 4): Omie + custo manual + tabela NCM → IPI'
     const r = montarCusto({
       dados: dados({ MP1: { custoMedio: 20, ncm: '73181500' } }),
       tabela: TABELA,
-      manuaisSalvos: new Map([['MP1', manual('MP1', { valorNota: null })]]),
+      manuaisSalvos: new Map([['MP1', manual('MP1', { valor: null })]]),
     });
     expect(r.itens[0]).toMatchObject({ origem: 'OMIE', fonteCreditos: 'OMIE_LIQUIDO', custoLiquidoUnitario: 20 });
   });
@@ -137,5 +138,55 @@ describe('montagem do custo (etapa 4): Omie + custo manual + tabela NCM → IPI'
     expect(semNcm.avisos).toEqual([expect.objectContaining({ nivel: 'VERMELHO', codigo: 'IPI_VENDA_NCM_NAO_CONFIGURADO', mensagem: expect.stringContaining('não tem NCM') })]);
     const fora = montarCusto({ dados: dados({ MP1: { custoMedio: 1 } }, '11111111'), tabela: TABELA, manuaisSalvos: new Map() });
     expect(fora.avisos[0]).toMatchObject({ codigo: 'IPI_VENDA_NCM_NAO_CONFIGURADO', item: '11111111', mensagem: expect.stringContaining('preencher o NCM 11111111') });
+  });
+});
+
+describe('montagem com custo manual LÍQUIDO (decisão de 30/11/2026)', () => {
+  const liquido = (codigo: string, valor: number): CustoManual => ({
+    codigo,
+    tipoValor: 'LIQUIDO',
+    valor,
+    ufFornecedor: null,
+    diferimentoPta: null,
+    mercadoriaImportada: null,
+    tipoFornecedor: null,
+    ipiPercentual: null,
+  });
+
+  it('entra como está, SEM crédito (como o nCMC), mesmo com NCM e IPI na tabela; sem tarja nenhuma', () => {
+    const r = montarCusto({ dados: dados({ MP1: { custoMedio: null, ncm: '73181500' } }), tabela: TABELA, manuaisSalvos: new Map([['MP1', liquido('MP1', 15.7)]]) });
+    expect(r.itens[0]).toMatchObject({ origem: 'MANUAL_SALVO', fonteCreditos: 'MANUAL_LIQUIDO', custoBrutoUnitario: 15.7, custoLiquidoUnitario: 15.7, aliquotaIpi: null, aliquotaIcms: null });
+    expect(r.avisos).toEqual([]);
+    const custo = calcularCusto(r.itens);
+    expect(custo.avisos).toEqual([]);
+    expect(custo.creditos).toBe(0);
+    expect(custo.custoLiquido).toBeCloseTo(15.7, 10);
+  });
+
+  it('o mesmo valor como NOTA tira os créditos (os dois tipos dão custos diferentes)', () => {
+    const nota = montarCusto({ dados: dados({ MP1: { custoMedio: null, ncm: '73181500' } }), tabela: TABELA, manuaisSalvos: new Map([['MP1', manual('MP1', { valor: 15.7 })]]) });
+    expect(nota.itens[0]!.fonteCreditos).toBe('DADOS_MANUAIS');
+    expect(nota.itens[0]!.custoLiquidoUnitario!).toBeLessThan(15.7);
+  });
+
+  it('só nesta simulação, como líquido: vale na frente do salvo, sem crédito', () => {
+    const r = montarCusto({
+      dados: dados({ MP1: { custoMedio: 50 } }),
+      tabela: TABELA,
+      manuaisSalvos: new Map([['MP1', manual('MP1')]]),
+      manuaisSimulacao: new Map([['MP1', liquido('MP1', 9)]]),
+    });
+    expect(r.itens[0]).toMatchObject({ origem: 'MANUAL_SIMULACAO', fonteCreditos: 'MANUAL_LIQUIDO', custoLiquidoUnitario: 9, conflito: null });
+  });
+
+  it('conflito com o Omie: líquido salvo comparado direto com o nCMC', () => {
+    const igual = montarCusto({ dados: dados({ MP1: { custoMedio: 15.7 } }), tabela: TABELA, manuaisSalvos: new Map([['MP1', liquido('MP1', 15.7)]]) });
+    expect(igual.itens[0]).toMatchObject({ fonteCreditos: 'MANUAL_LIQUIDO', conflito: null });
+    expect(igual.avisos).toEqual([]);
+    const diferente = montarCusto({ dados: dados({ MP1: { custoMedio: 16 } }), tabela: TABELA, manuaisSalvos: new Map([['MP1', liquido('MP1', 15.7)]]) });
+    expect(diferente.itens[0]!.conflito).toEqual({ valorManual: 15.7, valorManualLiquido: 15.7, tipoValorManual: 'LIQUIDO', valorOmie: 16, escolhido: 'MANUAL' });
+    expect(diferente.avisos[0]).toMatchObject({ codigo: 'CUSTO_MANUAL_DIFERENTE_OMIE', mensagem: expect.stringContaining('R$ 15,70 (líquido)') });
+    const escolheuOmie = montarCusto({ dados: dados({ MP1: { custoMedio: 16 } }), tabela: TABELA, manuaisSalvos: new Map([['MP1', liquido('MP1', 15.7)]]), escolhas: { MP1: 'OMIE' } });
+    expect(escolheuOmie.itens[0]).toMatchObject({ origem: 'OMIE', fonteCreditos: 'OMIE_LIQUIDO', custoLiquidoUnitario: 16 });
   });
 });

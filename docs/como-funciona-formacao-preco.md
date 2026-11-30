@@ -42,15 +42,19 @@ Enquanto houver um desses avisos, trate o preço como provisório.
    - Não existe GGF separado: o custo de fabricação já está dentro das **despesas fixas %** que você informa na tela.
 2. Cada item recebe um custo, e a linha mostra de onde ele veio:
    - **Omie:** custo médio do estoque no Omie. **O custo do Omie já vem líquido dos impostos recuperáveis**, conforme a configuração "Custo de Estoque" do recebimento de NF-e. A ETK deve manter "ICMS é custo = SIM" (PTA) nessa configuração. Por isso o sistema não tira crédito nenhum desse custo.
-   - **Manual:** custo digitado por alguém da ETK.
+   - **Manual:** custo digitado por alguém da ETK, como **custo líquido** (entra como está, igual ao custo do Omie) ou como **valor da nota, com impostos** (o sistema tira os créditos).
    - **Sem custo:** nem o Omie nem o cadastro manual têm valor. A linha aparece destacada.
-3. Só no **custo manual** (valor da nota, com impostos) o sistema retira os impostos que a ETK recupera na compra: PIS/COFINS e IPI.
+3. Só no **custo manual digitado como "valor da nota, com impostos"** o sistema retira os impostos que a ETK recupera na compra: PIS/COFINS e IPI.
    - **ICMS da compra:** é sempre custo, nunca crédito. Só é 0% quando o **fornecedor é de MG e tem PTA** (diferimento). Fornecedor de MG sem PTA: o ICMS vem destacado (18%, alíquota interna) e fica no custo. Fornecedor de qualquer outra UF: 12% (4% se a mercadoria for importada).
    - **IPI da compra:** vale o IPI informado ou o tipo de fornecedor. Indústria normal (Lucro Real/Presumido) sem IPI informado usa a alíquota da **tabela NCM → IPI** para o NCM do componente (o cadastro do Omie só tem o NCM, não a alíquota). NCM vazio no Omie ou fora da tabela: o item entra sem crédito e o preço fica incompleto. Simples Nacional nunca dá crédito de IPI. Comércio/distribuidor também não, a não ser que a nota destaque IPI.
 
 ## Quando um item vem sem custo ou com custo errado
 
-No modo **💲 Precificação**, use a seção **"Custos manuais"** (ou, quando a tela de preço estiver pronta, o campo de custo do próprio item) e preencha:
+No modo **💲 Precificação**, use a seção **"Custos manuais"** (ou o botão **Custo manual** / **Digitar custo** do item na tela de formação de preço). Primeiro escolha o **tipo do valor**. Não há opção marcada: você sempre escolhe, porque um valor no tipo errado muda o preço.
+
+**Custo líquido (igual ao custo médio do Omie).** Use quando o valor já está **sem os impostos recuperáveis**, como o custo médio do Omie ou um relatório do Omie. Preencha só o **valor unitário**. Ele entra como está, sem tirar crédito nenhum. UF, PTA, tipo de fornecedor e IPI não aparecem, porque não há crédito a tirar.
+
+**Valor da nota, com impostos.** Use quando você tem a nota de compra. Preencha:
 
 - **Valor da nota (obrigatório):** o valor unitário como aparece na nota de compra, **com impostos**.
 - **UF do fornecedor.**
@@ -62,20 +66,22 @@ No modo **💲 Precificação**, use a seção **"Custos manuais"** (ou, quando 
   - Simples Nacional: fica travado em 0.
   - Comércio/distribuidor: começa em 0. Só mude se a nota destacar IPI (por exemplo, distribuidor de importado equiparado a indústria).
 
-O sistema retira os créditos sozinho. Exemplo: nota de R$ 112,00 com IPI de 12%, de fornecedor de MG com PTA. O IPI é R$ 12,00 e o PIS/COFINS é R$ 9,25, então o custo líquido fica R$ 90,75.
+No valor da nota, o sistema retira os créditos sozinho. Exemplo: nota de R$ 112,00 com IPI de 12%, de fornecedor de MG com PTA. O IPI é R$ 12,00 e o PIS/COFINS é R$ 9,25, então o custo líquido fica R$ 90,75.
 
-No custo manual, se o componente não tem NCM no Omie (ou o NCM não está na tabela NCM → IPI), o fornecedor é indústria normal e o IPI ficou vazio, o item entra **pelo valor cheio da nota, sem descontar crédito nenhum**. O preço sai um pouco alto, nunca baixo, e fica marcado como incompleto até alguém informar o IPI. O jeito certo de resolver é corrigir o cadastro no Omie. O **relatório de conferência do cadastro** lista esses componentes.
+No valor da nota, se o componente não tem NCM no Omie (ou o NCM não está na tabela NCM → IPI), o fornecedor é indústria normal e o IPI ficou vazio, o item entra **pelo valor cheio da nota, sem descontar crédito nenhum**. O preço sai um pouco alto, nunca baixo, e fica marcado como incompleto até alguém informar o IPI. O jeito certo de resolver é corrigir o cadastro no Omie. O **relatório de conferência do cadastro** lista esses componentes.
 
 Depois escolha:
 
 - **Só nesta simulação:** o valor vale só para este cálculo.
 - **Salvar para próximos cálculos:** o valor fica guardado e passa a valer em todos os próximos cálculos, **na frente do custo do Omie**. Toda mudança fica registrada (quem mudou, quando e qual era o valor anterior) no "Histórico dos custos manuais". Para voltar a usar o custo do Omie, clique em **Remover**.
 
-Para alguns itens sem custo médio no Omie (MO00000037, MO00000067, MP00000045, MP00000042 e MO00000038), o formulário mostra, embaixo do valor da nota, uma **sugestão (relatório antigo do Omie)**. É o valor por unidade que o relatório antigo usava. É só sugestão: o botão **Usar sugestão** copia o valor para o campo, mas nada é gravado até você conferir e clicar em **Salvar**.
+Para alguns itens sem custo médio no Omie (MO00000037, MO00000067, MP00000045, MP00000042 e MO00000038), o formulário mostra, embaixo do valor, uma **sugestão (relatório antigo do Omie)**. É o valor por unidade que o relatório antigo usava, e ele é **líquido** (vem do custo médio do Omie, que já exclui os impostos recuperáveis). Por isso o botão **Usar sugestão** marca "Custo líquido" e copia o valor para o campo. É só sugestão: nada é gravado até você conferir e clicar em **Salvar**.
+
+**Cuidado:** um valor líquido digitado como "valor da nota" perde os créditos duas vezes, e o preço sai **baixo demais**. Na dúvida, confira a origem do valor antes de salvar.
 
 Se duas pessoas alterarem o mesmo item ao mesmo tempo, quem salvar por último recebe o aviso para recarregar a tela. Nada é desfeito sem aviso.
 
-Se um item tem custo manual salvo e o Omie passar a ter custo para ele, a tela mostra **os dois valores** para você escolher qual usar.
+Se um item tem custo manual salvo e o Omie passar a ter custo para ele, a tela mostra **os dois valores** para você escolher qual usar. A comparação é sempre entre valores líquidos: o valor da nota é comparado já sem os créditos.
 
 ## As tarjas do resultado
 

@@ -70,7 +70,7 @@ Todo dado vem do Omie pela API que o app já usa; os nomes de endpoint abaixo s�
 
    Conclusão: o custo total do produto confere com o relatório do Omie. A diferença é explicada pela mudança de preço e pelos itens sem custo médio. O diagnóstico chama a linha de "Custo total do produto (o relatório chama de 'Valor GGF')".
 
-   **Origem do custo desses 5 itens (investigação encerrada em 2026-11-26):** nenhum campo da API do Omie bate com o custo que o relatório antigo mostrava. Foram comparados `ListarPosEstoque`, o cadastro completo (`ConsultarProduto`), os dados de produção do item e o `estoque/resumo` → `ObterEstoqueProduto` (`nCMC` por local e `nPrecoUltComp`). Os campos mais próximos eram alíquotas, `tipoItem` e `origem_mercadoria`, sem relação com custo. **Decisão do usuário: não há 2ª fonte de custo.** Esses 5 itens ficam no custo manual. O formulário do custo manual mostra, só como **sugestão (relatório antigo do Omie)**, o unitário implícito de cada um: MO00000037 R$ 2,46; MO00000067 R$ 0,16; MP00000045 R$ 15,70; MP00000042 R$ 6,99; MO00000038 R$ 5,12. A sugestão nunca entra no cálculo sozinha: o operador confere, usa ou digita o valor e salva. A busca foi tirada do diagnóstico para não confundir.
+   **Origem do custo desses 5 itens (investigação encerrada em 2026-11-26):** nenhum campo da API do Omie bate com o custo que o relatório antigo mostrava. Foram comparados `ListarPosEstoque`, o cadastro completo (`ConsultarProduto`), os dados de produção do item e o `estoque/resumo` → `ObterEstoqueProduto` (`nCMC` por local e `nPrecoUltComp`). Os campos mais próximos eram alíquotas, `tipoItem` e `origem_mercadoria`, sem relação com custo. **Decisão do usuário: não há 2ª fonte de custo.** Esses 5 itens ficam no custo manual. O formulário do custo manual mostra, só como **sugestão (relatório antigo do Omie)**, o unitário implícito de cada um: MO00000037 R$ 2,46; MO00000067 R$ 0,16; MP00000045 R$ 15,70; MP00000042 R$ 6,99; MO00000038 R$ 5,12. A sugestão nunca entra no cálculo sozinha: o operador confere, usa ou digita o valor e salva. Esses valores são **líquidos** (decisão 13, 30/11/2026): "Usar sugestão" preenche como "Custo líquido". A busca foi tirada do diagnóstico para não confundir.
 3. **Regra de custo:** abrir os kits até as folhas e somar quantidade × (1 + perda) × custo médio de cada folha, igual ao relatório do Omie. A quantidade acumulada é o produto de quantidade × (1 + perda) de cada nível do caminho. **Nunca** se soma o custo do kit e o dos itens de dentro dele ao mesmo tempo. Kit sem estrutura entra com o custo médio do próprio kit. Estrutura em ciclo ou com mais de 10 níveis é erro explícito. Implementado em `src/precificacao/estrutura.ts`, com testes de não duplicidade.
 4. **Itens sem custo** no PA00000001 (PI00000048, MO00000038, MP00000045, MO00000067, MP00000042, MO00000037) vão para o **custo manual** (etapa 3).
 5. **Sem GGF separado.** O custo de fabricação fica dentro das "despesas fixas %" informadas na tela. O GGF saiu do cálculo do custo: não há mais aviso "GGF ausente" nem custo manual de GGF. A estrutura fica pronta para um futuro **"% de custo de fabricação"** (`calcularCusto(itens, { percentualCustoFabricacao })`), **desligado por padrão (0)**: fração sobre o custo bruto dos materiais, somada ao bruto e ao líquido, sem crédito. Quando for ligado, a base precisa ser confirmada, e o parâmetro vai para uma tabela nova (a tabela fiscal existente não recebe `ALTER`).
@@ -98,6 +98,13 @@ Implementado em 25/11/2026: `somarFolhas` e `calcularCusto` tratam custo 0 como 
     - `ITEM_SEM_DADOS_FISCAIS` vale só para custo manual sem UF/tipo de fornecedor (a gravação exige os dois, então é só defesa);
     - o valor da nota passou a ser **obrigatório** no custo manual (o registro "só dados fiscais" existia para o item estimado). Registro antigo sem valor vale como "sem custo manual".
 
+### Decisão de 30/11/2026 (dois tipos de valor no custo manual)
+
+13. **As sugestões do relatório antigo são LÍQUIDAS** (vêm do custo médio do Omie, que já exclui os impostos recuperáveis). Por isso o custo manual aceita dois tipos de valor, escolhidos pelo operador:
+    - **"Custo líquido (igual ao custo médio do Omie)"** (`LIQUIDO`): entra como está, sem tirar créditos. UF, PTA, mercadoria importada, tipo de fornecedor e IPI **não se aplicam** (ficam vazios; mandados junto, são recusados);
+    - **"Valor da nota, com impostos"** (`NOTA`): como antes, tirando IPI e PIS/COFINS pelas regras de "Impostos na compra".
+    - O botão "Usar sugestão" preenche como "Custo líquido". Registro antigo continua como "valor da nota". A comparação com o custo do Omie usa sempre o valor líquido. O formulário não tem tipo padrão: o operador sempre escolhe.
+
 ### Etapa 4 — como foi implementada (26/11/2026)
 
 - **Leitura do Omie** (`precificacao/coletaOmie.ts`, só consultas): estrutura aberta até as folhas (kits tipo 03/04), `nCMC` atual de cada folha (0 = sem custo), NCM do cadastro (produto e folhas), origem da mercadoria do produto (1, 2, 3 e 8 = conteúdo importado). Notas de entrada não são lidas (decisão 12). Erro temporário do Omie em qualquer consulta → `OMIE_INDISPONIVEL` (vermelha); nunca vira "sem custo". Kit sem estrutura no Omie entra como folha, com o próprio custo médio.
@@ -113,7 +120,8 @@ Implementado em 25/11/2026: `somarFolhas` e `calcularCusto` tratam custo 0 como 
 
 - **Cálculo completo** (`precificacao/calculoProduto.ts`, função pura): coleta do Omie → `montarCusto` → `calcularCusto` → `determinarCenario` → `calcularPrecos` → modo reverso. Junta os avisos de todas as partes, **inclusive os da tabela fiscal em todo resultado** (teste obrigatório), sem repetir (mesmo código e item = uma tarja), em ordem vermelho → amarelo → azul. Erro de regra (`ErroPrecificacao`: UF sem alíquota, soma ≥ 100%, cliente inconsistente) vira tarja vermelha, nunca preço. A tarja do modo reverso fica no bloco do reverso.
 - **Rota** `POST /api/precificacao/calculo` (`rotas/precificacaoCalculo.ts`): cliente do Omie (`ConsultarCliente` + "cliente com PTA" do app) ou simulação rápida (UF, contribuinte, PTA). Omie fora na consulta do cliente = tarja vermelha `OMIE_INDISPONIVEL`. A data da posição de estoque vai no formato do Omie (dd/mm/aaaa).
-- **Conflito manual × Omie** compara **líquido com líquido** (o manual já sem os créditos), porque o `nCMC` é líquido.
+- **Conflito manual × Omie** compara **líquido com líquido** (o manual já sem os créditos, ou o custo líquido como foi digitado), porque o `nCMC` é líquido.
+- **Custo manual líquido** (decisão 13, 30/11/2026): entra como está (`MANUAL_LIQUIDO`, sem crédito), igual a um `nCMC` do mesmo valor.
 - **Origem da mercadoria não informada** no cadastro do produto = nacional (sem os 4% de importado), com a tarja azul `ORIGEM_NAO_INFORMADA`.
 - **Revisão da parte 1 (26/11/2026):** escolha "Omie" que não se aplica mais (o item ficou sem custo no Omie) é ignorada, nunca 400; qualquer vermelho antes do cenário impede o preço; margem líquida que passa de 100% vira tarja vermelha `SEM_PRECO_POSSIVEL`; comissão validada de 1% a 4% também no servidor; data do estoque em Brasília; tela com total sem IPI, "Preço incompleto: X itens sem custo", números com milhar ("1.500") e respostas fora de ordem descartadas. **Risco não medido:** a leitura do Omie é sequencial (estoque e cadastro por folha); um produto grande sem cache pode passar do tempo da função na Vercel — a tela avisa e a nova tentativa aproveita o cache.
 - **Tela** (modo Precificação → "Formação de preço"): produto, quantidade, cliente (busca no Omie ou simulação rápida), finalidade, despesas % (lembra o último valor no navegador), comissão 1% a 4%, margem antes do IR/CS ou líquida, preço-alvo. Mostra as tarjas, "INCOMPLETO – não usar em cotação", preço piso e cheio (sem e com IPI, unitário e total, margens), modo reverso, cascata e componentes (origem, créditos, escolha manual × Omie e atalho para o custo manual).
@@ -130,29 +138,33 @@ O Omie ainda é novo na ETK e parte dos componentes vem sem custo. Por isso todo
 - **Só nesta simulação:** vale para o cálculo atual (e fica gravado na simulação, se for salva), sem afetar os próximos cálculos.
 - **Salvar para próximos cálculos:** grava na tabela de custos manuais e passa a ter **prioridade sobre o Omie**.
 
-**Formulário do custo manual.** O custo é digitado como aparece na nota de compra, **com impostos**. Campos:
+**Formulário do custo manual.** Primeiro o operador escolhe o **tipo do valor** (decisão 13, 30/11/2026; sem padrão):
+
+- **Custo líquido (igual ao custo médio do Omie):** só o valor unitário. Entra como está, sem tirar créditos. Os campos da compra (UF, PTA, importada, tipo de fornecedor, IPI) ficam escondidos e não se aplicam.
+- **Valor da nota, com impostos:** o custo como aparece na nota de compra, com os campos da compra abaixo.
 
 | Campo | Regra |
 | --- | --- |
-| Valor da nota (unitário, com impostos) | Obrigatório, maior que zero |
-| UF do fornecedor | Obrigatório; define o ICMS da compra |
+| Tipo do valor | Obrigatório: custo líquido ou valor da nota, com impostos |
+| Valor (unitário) | Obrigatório, maior que zero |
+| UF do fornecedor | Só no valor da nota; obrigatório; define o ICMS da compra |
 | Fornecedor de MG com PTA? | **Só aparece se a UF for MG**. Sim → ICMS 0% (diferimento); Não → ICMS destacado, alíquota interna de MG da tabela fiscal (padrão 18%), que é custo. (No banco e na API o campo continua `diferimento_pta` / `diferimentoPta`.) |
 | Mercadoria importada? | **Só aparece se a UF não for MG**. Sim → ICMS 4%; Não → 12% (entrada em MG vinda de qualquer UF) |
 | Tipo de fornecedor | Indústria normal (Lucro Real/Presumido), Simples Nacional ou comércio/distribuidor |
 | IPI % | **Indústria normal:** vazio = alíquota da tabela NCM → IPI para o NCM do componente (cadastro do Omie), editável; sem NCM no cadastro ou com NCM fora da tabela, se ficar vazio, o item entra pelo valor bruto, sem crédito (preço incompleto). **Simples Nacional:** travado em 0, campo desabilitado. **Comércio/distribuidor:** começa em 0, editável, com a dica "só se a nota destacar IPI (ex.: distribuidor de importado equiparado a indústria)" |
 
-Os créditos saem pelas regras de "Impostos na compra". O custo do Omie não passa por elas: já vem líquido.
+No valor da nota, os créditos saem pelas regras de "Impostos na compra". O custo líquido e o custo do Omie não passam por elas: já vêm líquidos.
 
 
-**Conflito com o Omie.** Se um item com custo manual salvo passar a ter custo no Omie, a tela mostra os dois valores e o operador escolhe qual usar. Até ele escolher, vale o manual (regra de prioridade). Como o `nCMC` já é líquido, a comparação é **líquido com líquido**: o manual é comparado já sem os créditos, e a tarja mostra "manual R$ X com impostos (R$ Y sem os créditos) e Omie R$ Z (já líquido)" (revisão de 26/11/2026).
+**Conflito com o Omie.** Se um item com custo manual salvo passar a ter custo no Omie, a tela mostra os dois valores e o operador escolhe qual usar. Até ele escolher, vale o manual (regra de prioridade). Como o `nCMC` já é líquido, a comparação é **líquido com líquido**: o valor da nota é comparado já sem os créditos, e a tarja mostra "manual R$ X com impostos (R$ Y sem os créditos) e Omie R$ Z (já líquido)" (revisão de 26/11/2026); o custo líquido é comparado como foi digitado: "manual R$ X (líquido) e Omie R$ Z (já líquido)" (30/11/2026).
 
 **Preço incompleto.** Se algum item continuar sem custo, o preço é calculado mesmo assim (o item entra com custo zero) e a tela mostra em destaque **"Preço incompleto: X itens sem custo"**. A simulação salva registra essa condição.
 
 **Rastreabilidade.** Para origem Omie, bruto = líquido = `nCMC` e créditos = 0. A simulação salva guarda, item a item, o custo usado, a origem (Omie, Manual salvo, Manual só da simulação, Sem custo), a UF do fornecedor, "fornecedor de MG com PTA", o tipo de fornecedor, as alíquotas de IPI e ICMS usadas e os créditos retirados, para a conta poder ser reconstruída depois, mesmo que o Omie ou a tabela de custos manuais mudem.
 
-**Tabela de custos manuais.** Código do componente, valor da nota com impostos (obrigatório; registro antigo sem valor vale como "sem custo manual"), UF do fornecedor, fornecedor de MG com PTA (S/N, só MG), mercadoria importada (S/N, só fora de MG), tipo de fornecedor, IPI %, data e usuário. Toda alteração vai para um histórico com data, usuário, valor anterior e valor novo. Fica no banco do app, **nunca** é gravada no Omie.
+**Tabela de custos manuais.** Código do componente, tipo do valor (custo líquido ou valor da nota; registro antigo = valor da nota), valor (obrigatório; registro antigo sem valor vale como "sem custo manual") e, só no valor da nota: UF do fornecedor, fornecedor de MG com PTA (S/N, só MG), mercadoria importada (S/N, só fora de MG), tipo de fornecedor, IPI %, data e usuário. Toda alteração vai para um histórico com data, usuário, valor anterior e valor novo. Fica no banco do app, **nunca** é gravada no Omie.
 
-**Onde fica (etapa 3):** `precificacao_custos_manuais` (um registro por código, com `versao` para concorrência otimista) e `precificacao_custos_manuais_historico` (campo a campo: data, usuário, valor anterior e valor novo, inclusive na remoção). Funções puras em `src/precificacao/custoManual.ts` (validação estrita, créditos pela regra de "Impostos na compra" e prioridade); repositório em `custosManuaisRepositorio.ts`. Quem tem a permissão `precificacao` lê, inclui, altera e remove, porque é o operador que digita o custo. A tela fica no modo "💲 Precificação" → "Custos manuais". Remover um custo manual volta a valer o Omie. Gravar em cima de uma leitura antiga responde 409.
+**Onde fica (etapa 3):** `precificacao_custos_manuais` (um registro por código, com `versao` para concorrência otimista), `precificacao_custos_manuais_tipo_valor` (30/11/2026: `LIQUIDO` ou `NOTA` por código, gravado na mesma transação; sem linha = `NOTA`. Tabela nova porque a de custos manuais já existe no banco da produção e não recebe `ALTER`; no custo líquido as colunas obrigatórias da tabela antiga recebem a marca `uf_fornecedor = XX`, e uma linha "XX" sem o tipo `LIQUIDO` é recusada na leitura) e `precificacao_custos_manuais_historico` (campo a campo: data, usuário, valor anterior e valor novo, inclusive na remoção). Funções puras em `src/precificacao/custoManual.ts` (validação estrita, créditos pela regra de "Impostos na compra" e prioridade); repositório em `custosManuaisRepositorio.ts`. Quem tem a permissão `precificacao` lê, inclui, altera e remove, porque é o operador que digita o custo. A tela fica no modo "💲 Precificação" → "Custos manuais". Remover um custo manual volta a valer o Omie. Gravar em cima de uma leitura antiga responde 409.
 
 **Prioridade (implementada em `resolverCustoItem`):** manual "só nesta simulação" > manual salvo > Omie > sem custo. Se o manual salvo for diferente do Omie, aparece a tarja azul `CUSTO_MANUAL_DIFERENTE_OMIE` com os dois valores, e vale o manual até o operador escolher "Omie". Registro antigo sem valor não é custo manual: vale o Omie.
 
@@ -166,7 +178,7 @@ Os créditos saem pelas regras de "Impostos na compra". O custo do Omie não pas
 | Fornecedor de MG sem PTA | ICMS destacado: alíquota interna de MG (padrão 18%, editável na tabela fiscal) |
 | Fora de MG | 12% de qualquer UF; 4% para mercadoria importada. (Os 7% só existem na **venda** de MG para Norte, Nordeste, Centro-Oeste e ES.) |
 
-**Custo do Omie: nada a calcular.** O `nCMC` já vem líquido dos impostos recuperáveis (decisão 12 de 26/11/2026); estas regras valem só para o **custo manual**.
+**Custo do Omie e custo manual líquido: nada a calcular.** O `nCMC` já vem líquido dos impostos recuperáveis (decisão 12 de 26/11/2026), e o custo manual digitado como "custo líquido" também (decisão 13 de 30/11/2026); estas regras valem só para o **custo manual digitado como valor da nota**.
 
 **IPI na compra (custo manual):** o operador informa o tipo de fornecedor.
    - **Indústria normal (Lucro Real/Presumido):** IPI informado no custo manual; senão, a alíquota da tabela NCM → IPI para o NCM do componente (cadastro do Omie).
@@ -204,7 +216,7 @@ Somente leitura. Para um produto (ou para todos os produtos que têm estrutura n
 O preço sai em sete passos: custo líquido, cenário, divisor, preço cheio e piso, IPI por fora, lucro antes e depois do IR/CS e, se pedido, o modo reverso.
 
 1. **Custo bruto** = soma de (quantidade acumulada × custo unitário) de cada **folha** da estrutura. Os kits são abertos e o kit nunca entra junto com os itens de dentro dele. Não há GGF separado.
-2. **Custo líquido**: o custo do Omie já é líquido. No custo manual, retira os créditos pelas regras de "Impostos na compra" (tipo de fornecedor, UF e NCM).
+2. **Custo líquido**: o custo do Omie já é líquido, e o custo manual digitado como "custo líquido" também. No custo manual digitado como valor da nota, retira os créditos pelas regras de "Impostos na compra" (tipo de fornecedor, UF e NCM).
    - PIS/COFINS: 9,25% sobre o valor dos produtos sem o ICMS.
    - IPI: o informado, ou pelo tipo de fornecedor e NCM.
    - ICMS: nada a retirar; é sempre custo.
@@ -312,7 +324,7 @@ Toda inconsistência do cálculo aparece como uma **tarja no topo do resultado**
 | `ITEM_SEM_CUSTO` | Item sem custo (entra como zero) | Lista os códigos, com botão para digitar o custo manual |
 | `ITEM_SEM_NCM_IPI` | Componente sem NCM no cadastro ou com NCM fora da tabela NCM → IPI (entra pelo bruto, sem crédito) | "Corrija o NCM do item X no Omie" ou "preencha o NCM na tabela NCM → IPI" |
 | `COMPONENTES_NAO_CONSULTADOS` | Estrutura com mais de **150** componentes (a spec previa 60, mas o PA00000001 já tem 69) | Lista os itens que ficaram de fora da consulta; eles entram sem custo |
-| `ITEM_SEM_DADOS_FISCAIS` | Custo manual sem UF ou tipo de fornecedor (entra pelo valor da nota, sem crédito). A gravação exige os dois: é só defesa | "Informe UF e tipo de fornecedor no custo manual do item X" |
+| `ITEM_SEM_DADOS_FISCAIS` | Custo manual "valor da nota" sem UF ou tipo de fornecedor (entra pelo valor da nota, sem crédito). A validação exige os dois no valor da nota: é só defesa. Não vale para o custo líquido, que não tem dados fiscais | "Informe UF e tipo de fornecedor no custo manual do item X" |
 
 **Azul: informativa.**
 

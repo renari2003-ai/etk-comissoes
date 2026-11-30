@@ -54,6 +54,13 @@ export function nomeTabelaHistorico(): string {
 export function nomeTabelaCustosManuais(): string {
   return nomeValidado(process.env.PRECIFICACAO_CUSTOS_MANUAIS_TABELA ?? 'precificacao_custos_manuais');
 }
+/**
+ * Tipo do valor do custo manual (30/11/2026): `LIQUIDO` ou `NOTA`. Tabela NOVA ao lado da de custos
+ * manuais, que já existe no banco da produção e não recebe ALTER. Sem linha aqui = `NOTA` (registro antigo).
+ */
+export function nomeTabelaCustosManuaisTipoValor(): string {
+  return nomeValidado(process.env.PRECIFICACAO_CUSTOS_MANUAIS_TIPO_VALOR_TABELA ?? 'precificacao_custos_manuais_tipo_valor');
+}
 export function nomeTabelaCustosManuaisHistorico(): string {
   return nomeValidado(process.env.PRECIFICACAO_CUSTOS_MANUAIS_HISTORICO_TABELA ?? 'precificacao_custos_manuais_historico');
 }
@@ -154,6 +161,14 @@ async function criarEsquema(): Promise<void> {
   `);
   await executarDdlIdempotente(`CREATE INDEX IF NOT EXISTS ${custosHistorico}_codigo_idx ON ${custosHistorico} (codigo, alterado_em DESC)`);
   await executarDdlIdempotente(`CREATE INDEX IF NOT EXISTS ${custosHistorico}_alterado_em_idx ON ${custosHistorico} (alterado_em DESC)`);
+
+  // 30/11/2026 — tipo do valor do custo manual (tabela nova; nada de ALTER na de custos manuais).
+  await executarDdlIdempotente(`
+    CREATE TABLE IF NOT EXISTS ${nomeTabelaCustosManuaisTipoValor()} (
+      codigo TEXT PRIMARY KEY,
+      tipo_valor TEXT NOT NULL CHECK (tipo_valor IN ('LIQUIDO', 'NOTA'))
+    )
+  `);
 
   // 25/11/2026 — parâmetros novos do fiscal (tabela nova; nada de ALTER em tabela existente).
   const extra = nomeTabelaParametrosFiscaisExtra();

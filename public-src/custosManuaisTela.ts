@@ -2,19 +2,27 @@
  * Modo "Precificação" — etapa 3: custos manuais salvos.
  * Quem tem a permissão `precificacao` lê, inclui, altera e remove; toda mudança fica no histórico.
  * Apresentação apenas: toda validação e toda regra (PTA só em MG, importada só fora de MG, IPI 0
- * no Simples, prioridade sobre o Omie) ficam no servidor (`/api/precificacao/custos-manuais`).
- * A tela só esconde/trava os campos que não se aplicam, para o operador não errar.
+ * no Simples, custo líquido sem dados fiscais, prioridade sobre o Omie) ficam no servidor
+ * (`/api/precificacao/custos-manuais`). A tela só esconde/trava os campos que não se aplicam.
+ *
+ * Tipo do valor (30/11/2026), escolhido pelo operador — sem padrão, para nunca tirar crédito de
+ * um valor que já é líquido (nem deixar de tirar de um valor de nota):
+ * - "Custo líquido (igual ao custo médio do Omie)": entra como está; sem UF, PTA, tipo nem IPI;
+ * - "Valor da nota, com impostos": pede os dados da compra; os créditos saem no cálculo.
  */
 
 type TipoFornecedor = 'INDUSTRIA_NORMAL' | 'SIMPLES_NACIONAL' | 'COMERCIO';
+type TipoValor = 'LIQUIDO' | 'NOTA';
 
 interface CustoManualSalvo {
   codigo: string;
-  valorNota: number | null;
-  ufFornecedor: string;
-  diferimentoPta: boolean;
-  mercadoriaImportada: boolean;
-  tipoFornecedor: TipoFornecedor;
+  tipoValor: TipoValor;
+  valor: number | null;
+  /** `null` no custo líquido (vale para os cinco dados fiscais). */
+  ufFornecedor: string | null;
+  diferimentoPta: boolean | null;
+  mercadoriaImportada: boolean | null;
+  tipoFornecedor: TipoFornecedor | null;
   ipiPercentual: number | null;
   versao: number;
   atualizadoEm: string;
@@ -38,7 +46,15 @@ const ROTULO_TIPO: Record<TipoFornecedor, string> = {
   COMERCIO: 'Comércio/distribuidor',
 };
 
+const ROTULO_TIPO_VALOR: Record<TipoValor, string> = {
+  LIQUIDO: 'Custo líquido',
+  NOTA: 'Valor da nota, com impostos',
+};
+
 const ROTULO_CAMPO: Record<string, string> = {
+  tipoValor: 'Tipo do valor',
+  valor: 'Valor',
+  // Histórico gravado antes de 30/11/2026.
   valorNota: 'Valor da nota',
   ufFornecedor: 'UF do fornecedor',
   diferimentoPta: 'Fornecedor de MG com PTA',
@@ -51,8 +67,9 @@ const ROTULO_CAMPO: Record<string, string> = {
 /**
  * Itens que hoje não têm custo médio no Omie, mas aparecem com valor no relatório antigo do Omie
  * (PA00000001, investigação de 2026-11-25): unitário implícito = total da linha ÷ quantidade.
- * Nenhum campo da API do Omie bate com esses valores, por isso são SÓ sugestão: o operador confere,
- * digita (ou usa o botão) e salva. Nunca entram no cálculo sozinhos.
+ * São valores LÍQUIDOS (vêm do custo médio do Omie, que já exclui os impostos recuperáveis —
+ * confirmado em 30/11/2026), por isso "Usar sugestão" preenche como "Custo líquido".
+ * SÓ sugestão: o operador confere e salva. Nunca entram no cálculo sozinhos.
  */
 const SUGESTOES_RELATORIO_ANTIGO: Record<string, number> = {
   MO00000037: 2.46,
@@ -100,20 +117,26 @@ function textoHistorico(campo: string, valor: string | null): string {
   if (campo === 'registro') return valor === 'removido' ? 'removido (volta a valer o Omie)' : valor;
   if (campo === 'diferimentoPta' || campo === 'mercadoriaImportada') return valor === 'true' ? 'Sim' : 'Não';
   if (campo === 'tipoFornecedor') return ROTULO_TIPO[valor as TipoFornecedor] ?? valor;
-  if (campo === 'valorNota' && /^\d+(\.\d+)?$/.test(valor)) return `R$ ${numeroBr(Number(valor))}`;
+  if (campo === 'tipoValor') return ROTULO_TIPO_VALOR[valor as TipoValor] ?? valor;
+  if ((campo === 'valor' || campo === 'valorNota') && /^\d+(\.\d+)?$/.test(valor)) return `R$ ${numeroBr(Number(valor))}`;
   return valor;
 }
 
 export function inicializarCustosManuais(): { ativar: () => void } {
   const form = el<HTMLFormElement>('precificacao-form-custo-manual');
   const inputCodigo = el<HTMLInputElement>('precificacao-custo-codigo');
+  const selectTipoValor = el<HTMLSelectElement>('precificacao-custo-tipo-valor');
+  const rotuloValor = el<HTMLElement>('precificacao-custo-valor-rotulo');
   const inputValor = el<HTMLInputElement>('precificacao-custo-valor');
+  const campoUf = el<HTMLElement>('precificacao-custo-campo-uf');
   const selectUf = el<HTMLSelectElement>('precificacao-custo-uf');
   const campoPta = el<HTMLElement>('precificacao-custo-campo-pta');
   const selectPta = el<HTMLSelectElement>('precificacao-custo-pta');
   const campoImportada = el<HTMLElement>('precificacao-custo-campo-importada');
   const selectImportada = el<HTMLSelectElement>('precificacao-custo-importada');
+  const campoTipo = el<HTMLElement>('precificacao-custo-campo-tipo');
   const selectTipo = el<HTMLSelectElement>('precificacao-custo-tipo');
+  const campoIpi = el<HTMLElement>('precificacao-custo-campo-ipi');
   const inputIpi = el<HTMLInputElement>('precificacao-custo-ipi');
   const dicaIpi = el<HTMLElement>('precificacao-custo-ipi-dica');
   const blocoSugestao = el<HTMLElement>('precificacao-custo-sugestao');
@@ -155,14 +178,26 @@ export function inicializarCustosManuais(): { ativar: () => void } {
   let tipoAnterior: TipoFornecedor | null = null;
 
   /**
-   * Mostra só os campos que se aplicam (PTA só MG; importada só fora de MG) e ajusta o IPI quando o
-   * tipo de fornecedor muda: Simples trava em 0; ao sair do Simples o 0 automático é limpo (vazio =
-   * cadastro do Omie, na indústria normal); comércio/distribuidor começa em 0.
+   * Mostra só os campos que se aplicam: dados da compra só no "valor da nota" (PTA só MG; importada
+   * só fora de MG) e ajusta o IPI quando o tipo de fornecedor muda: Simples trava em 0; ao sair do
+   * Simples o 0 automático é limpo (vazio = cadastro do Omie, na indústria normal); comércio/
+   * distribuidor começa em 0.
    */
   function ajustarCampos(): void {
+    const tipoValor = selectTipoValor.value;
+    const comDadosDaCompra = tipoValor === 'NOTA';
+    rotuloValor.textContent =
+      tipoValor === 'LIQUIDO'
+        ? 'Custo líquido (unitário, igual ao custo médio do Omie)'
+        : tipoValor === 'NOTA'
+          ? 'Valor da nota (unitário, com impostos)'
+          : 'Valor (unitário) — escolha antes o tipo do valor';
     const ehMg = selectUf.value === 'MG';
-    campoPta.hidden = !ehMg;
-    campoImportada.hidden = ehMg || selectUf.value === '';
+    campoUf.hidden = !comDadosDaCompra;
+    campoTipo.hidden = !comDadosDaCompra;
+    campoIpi.hidden = !comDadosDaCompra;
+    campoPta.hidden = !comDadosDaCompra || !ehMg;
+    campoImportada.hidden = !comDadosDaCompra || ehMg || selectUf.value === '';
     if (!ehMg) selectPta.value = '';
     if (ehMg) selectImportada.value = 'nao';
     const tipo = selectTipo.value as TipoFornecedor;
@@ -181,7 +216,7 @@ export function inicializarCustosManuais(): { ativar: () => void } {
     const sugestao = SUGESTOES_RELATORIO_ANTIGO[inputCodigo.value.trim().toUpperCase()];
     blocoSugestao.hidden = sugestao === undefined;
     if (sugestao === undefined) return;
-    textoSugestao.textContent = `Sugestão (relatório antigo do Omie): R$ ${numeroBr(sugestao, 2)} por unidade. Confira antes de salvar.`;
+    textoSugestao.textContent = `Sugestão (relatório antigo do Omie): custo líquido de R$ ${numeroBr(sugestao, 2)} por unidade. Confira antes de salvar.`;
     botaoUsarSugestao.dataset.valor = String(sugestao).replace('.', ',');
   }
 
@@ -189,6 +224,8 @@ export function inicializarCustosManuais(): { ativar: () => void } {
     form.reset();
     versaoEmEdicao = null;
     inputCodigo.readOnly = false;
+    // Sem padrão: o operador sempre diz se o valor é líquido ou da nota.
+    selectTipoValor.value = '';
     selectUf.value = 'MG';
     // PTA sem resposta: o operador escolhe (ICMS 0% é o caso de menor custo, nunca o padrão).
     selectPta.value = '';
@@ -203,17 +240,21 @@ export function inicializarCustosManuais(): { ativar: () => void } {
   }
 
   function editar(c: CustoManualSalvo): void {
+    limparFormulario();
     versaoEmEdicao = c.versao;
     inputCodigo.value = c.codigo;
     inputCodigo.readOnly = true;
-    inputValor.value = c.valorNota === null ? '' : String(c.valorNota).replace('.', ',');
-    selectUf.value = c.ufFornecedor;
-    selectPta.value = c.diferimentoPta ? 'sim' : 'nao';
-    selectImportada.value = c.mercadoriaImportada ? 'sim' : 'nao';
-    selectTipo.value = c.tipoFornecedor;
-    inputIpi.value = c.ipiPercentual === null ? '' : String(c.ipiPercentual).replace('.', ',');
-    // O IPI gravado vale como está: não é um tipo "trocado" agora.
-    tipoAnterior = c.tipoFornecedor;
+    selectTipoValor.value = c.tipoValor;
+    inputValor.value = c.valor === null ? '' : String(c.valor).replace('.', ',');
+    if (c.tipoValor === 'NOTA') {
+      selectUf.value = c.ufFornecedor ?? '';
+      selectPta.value = c.diferimentoPta === true ? 'sim' : 'nao';
+      selectImportada.value = c.mercadoriaImportada === true ? 'sim' : 'nao';
+      selectTipo.value = c.tipoFornecedor ?? 'INDUSTRIA_NORMAL';
+      inputIpi.value = c.ipiPercentual === null ? '' : String(c.ipiPercentual).replace('.', ',');
+      // O IPI gravado vale como está: não é um tipo "trocado" agora.
+      tipoAnterior = c.tipoFornecedor;
+    }
     textoModo.textContent = `Alterando ${c.codigo}`;
     botaoSalvar.textContent = 'Salvar alteração';
     ajustarCampos();
@@ -243,11 +284,23 @@ export function inicializarCustosManuais(): { ativar: () => void } {
     for (const c of custos) {
       const tr = document.createElement('tr');
       celula(tr, c.codigo);
-      celula(tr, c.valorNota === null ? '— (registro antigo, sem valor: não vale)' : `R$ ${numeroBr(c.valorNota)}`);
-      celula(tr, c.ufFornecedor);
-      celula(tr, c.ufFornecedor === 'MG' ? `PTA: ${c.diferimentoPta ? 'Sim' : 'Não'}` : `Importada: ${c.mercadoriaImportada ? 'Sim' : 'Não'}`);
-      celula(tr, ROTULO_TIPO[c.tipoFornecedor] ?? c.tipoFornecedor);
-      celula(tr, c.ipiPercentual === null ? 'do cadastro' : `${numeroBr(c.ipiPercentual, 4)}%`);
+      celula(
+        tr,
+        c.valor === null
+          ? '— (registro antigo, sem valor: não vale)'
+          : `R$ ${numeroBr(c.valor)} — ${c.tipoValor === 'LIQUIDO' ? 'custo líquido' : 'nota, com impostos'}`,
+      );
+      if (c.tipoValor === 'LIQUIDO') {
+        celula(tr, '—');
+        celula(tr, '—');
+        celula(tr, '— (não se aplica ao custo líquido)');
+        celula(tr, '—');
+      } else {
+        celula(tr, c.ufFornecedor ?? '');
+        celula(tr, c.ufFornecedor === 'MG' ? `PTA: ${c.diferimentoPta === true ? 'Sim' : 'Não'}` : `Importada: ${c.mercadoriaImportada === true ? 'Sim' : 'Não'}`);
+        celula(tr, c.tipoFornecedor === null ? '' : (ROTULO_TIPO[c.tipoFornecedor] ?? c.tipoFornecedor));
+        celula(tr, c.ipiPercentual === null ? 'do cadastro' : `${numeroBr(c.ipiPercentual, 4)}%`);
+      }
       celula(tr, `${c.atualizadoPor} — ${new Date(c.atualizadoEm).toLocaleString('pt-BR')}`);
       const tdAcoes = document.createElement('td');
       const botaoEditar = document.createElement('button');
@@ -343,12 +396,15 @@ export function inicializarCustosManuais(): { ativar: () => void } {
     }
   }
 
+  selectTipoValor.addEventListener('change', ajustarCampos);
   selectUf.addEventListener('change', ajustarCampos);
   selectTipo.addEventListener('change', ajustarCampos);
   inputCodigo.addEventListener('input', mostrarSugestao);
-  // Só copia o valor para o campo: o operador ainda confere os dados fiscais e clica em Salvar.
+  // A sugestão é custo LÍQUIDO: marca o tipo e copia o valor. O operador ainda confere e clica em Salvar.
   botaoUsarSugestao.addEventListener('click', () => {
+    selectTipoValor.value = 'LIQUIDO';
     inputValor.value = botaoUsarSugestao.dataset.valor ?? '';
+    ajustarCampos();
     inputValor.focus();
   });
   botaoLimpar.addEventListener('click', () => {
@@ -363,23 +419,32 @@ export function inicializarCustosManuais(): { ativar: () => void } {
       mostrarErro(null);
       mostrarOk(null);
       const codigo = inputCodigo.value.trim().toUpperCase();
-      const valorNota = lerNumero(inputValor.value);
-      const ipiPercentual = lerNumero(inputIpi.value);
+      const tipoValor = selectTipoValor.value;
+      const valor = lerNumero(inputValor.value);
       if (codigo === '') return mostrarErro('Informe o código do componente.');
-      if (valorNota === null) return mostrarErro('Informe o valor da nota (unitário, com impostos).');
-      if (Number.isNaN(valorNota)) return mostrarErro('Valor da nota não entendido (ex.: 12,86).');
-      if (Number.isNaN(ipiPercentual)) return mostrarErro('IPI % não entendido (ex.: 12 ou 6,5).');
-      if (selectUf.value === '') return mostrarErro('Escolha a UF do fornecedor.');
-      if (selectUf.value === 'MG' && selectPta.value === '') return mostrarErro('Diga se o fornecedor de MG tem PTA (Sim ou Não).');
-      const corpo = {
-        versao: versaoEmEdicao,
-        valorNota,
-        ufFornecedor: selectUf.value,
-        diferimentoPta: selectUf.value === 'MG' && selectPta.value === 'sim',
-        mercadoriaImportada: selectUf.value !== 'MG' && selectImportada.value === 'sim',
-        tipoFornecedor: selectTipo.value,
-        ipiPercentual,
-      };
+      if (tipoValor !== 'LIQUIDO' && tipoValor !== 'NOTA') return mostrarErro('Escolha o tipo do valor: custo líquido ou valor da nota, com impostos.');
+      const nomeValor = tipoValor === 'LIQUIDO' ? 'Custo líquido' : 'Valor da nota';
+      if (valor === null) return mostrarErro(`Informe o ${nomeValor.toLowerCase()} (unitário).`);
+      if (Number.isNaN(valor)) return mostrarErro(`${nomeValor} não entendido (ex.: 12,86).`);
+      let corpo: Record<string, unknown>;
+      if (tipoValor === 'LIQUIDO') {
+        corpo = { versao: versaoEmEdicao, tipoValor, valor, ufFornecedor: null, diferimentoPta: null, mercadoriaImportada: null, tipoFornecedor: null, ipiPercentual: null };
+      } else {
+        const ipiPercentual = lerNumero(inputIpi.value);
+        if (Number.isNaN(ipiPercentual)) return mostrarErro('IPI % não entendido (ex.: 12 ou 6,5).');
+        if (selectUf.value === '') return mostrarErro('Escolha a UF do fornecedor.');
+        if (selectUf.value === 'MG' && selectPta.value === '') return mostrarErro('Diga se o fornecedor de MG tem PTA (Sim ou Não).');
+        corpo = {
+          versao: versaoEmEdicao,
+          tipoValor,
+          valor,
+          ufFornecedor: selectUf.value,
+          diferimentoPta: selectUf.value === 'MG' && selectPta.value === 'sim',
+          mercadoriaImportada: selectUf.value !== 'MG' && selectImportada.value === 'sim',
+          tipoFornecedor: selectTipo.value,
+          ipiPercentual,
+        };
+      }
       botaoSalvar.disabled = true;
       try {
         const resposta = await fetch(`/api/precificacao/custos-manuais/${encodeURIComponent(codigo)}`, {

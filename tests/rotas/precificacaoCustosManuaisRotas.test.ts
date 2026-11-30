@@ -46,7 +46,8 @@ const { ErroConflito } = await import('../../src/validacao.js');
 
 const corpoValido = () => ({
   versao: null,
-  valorNota: 3.5,
+  tipoValor: 'NOTA',
+  valor: 3.5,
   ufFornecedor: 'MG',
   diferimentoPta: true,
   mercadoriaImportada: false,
@@ -102,8 +103,24 @@ describe('rotas de custo manual da precificação — proteção e validação',
       const resposta = await como(token, '/api/precificacao/custos-manuais/mp00000045', { method: 'PUT', body: JSON.stringify(corpoValido()) });
       expect(resposta.status).toBe(200);
     }
-    expect(repositorio.salvarCustoManual).toHaveBeenNthCalledWith(1, expect.objectContaining({ codigo: 'MP00000045', valorNota: 3.5 }), null, { id: 'id-usuario-true', nome: 'Nome usuario' });
+    expect(repositorio.salvarCustoManual).toHaveBeenNthCalledWith(1, expect.objectContaining({ codigo: 'MP00000045', valor: 3.5 }), null, { id: 'id-usuario-true', nome: 'Nome usuario' });
     expect((await como('comPermissao', '/api/precificacao/custos-manuais')).status).toBe(200);
+  });
+
+  it('custo LÍQUIDO: grava sem dados fiscais; com dado fiscal junto ou sem tipo do valor → 400 sem gravar', async () => {
+    const liquido = { versao: null, tipoValor: 'LIQUIDO', valor: 15.7, ufFornecedor: null, diferimentoPta: null, mercadoriaImportada: null, tipoFornecedor: null, ipiPercentual: null };
+    const comFiscal = await como('comPermissao', '/api/precificacao/custos-manuais/MP1', { method: 'PUT', body: JSON.stringify({ ...liquido, ufFornecedor: 'SP' }) });
+    expect(comFiscal.status).toBe(400);
+    const { tipoValor: _, ...semTipo } = corpoValido();
+    expect((await como('comPermissao', '/api/precificacao/custos-manuais/MP1', { method: 'PUT', body: JSON.stringify(semTipo) })).status).toBe(400);
+    expect(repositorio.salvarCustoManual).not.toHaveBeenCalled();
+    const ok = await como('comPermissao', '/api/precificacao/custos-manuais/mo00000045', { method: 'PUT', body: JSON.stringify(liquido) });
+    expect(ok.status).toBe(200);
+    expect(repositorio.salvarCustoManual).toHaveBeenCalledWith(
+      { codigo: 'MO00000045', tipoValor: 'LIQUIDO', valor: 15.7, ufFornecedor: null, diferimentoPta: null, mercadoriaImportada: null, tipoFornecedor: null, ipiPercentual: null },
+      null,
+      { id: 'id-usuario-true', nome: 'Nome usuario' },
+    );
   });
 
   it('payload malformado → 400 sem gravar (campo extra, PTA fora de MG, código inválido)', async () => {

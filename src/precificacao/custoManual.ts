@@ -2,10 +2,14 @@
  * Custo manual da formação de preço (etapa 3) — FUNÇÕES PURAS (sem banco, sem Omie).
  * Spec: `docs/precificacao.md`, seção "Custo manual".
  *
- * - O custo é digitado como na nota de compra, COM impostos, junto dos dados fiscais da compra
- *   (UF do fornecedor, fornecedor de MG com PTA, mercadoria importada, tipo de fornecedor e IPI %).
- * - O valor da nota é obrigatório na gravação (decisão de 26/11/2026: não há mais item "estimado";
- *   o custo do Omie já vem líquido). Registro antigo com `valorNota = null` vale como "sem custo manual".
+ * - Dois tipos de valor, escolhidos pelo operador (decisão de 30/11/2026):
+ *   - `LIQUIDO` — "Custo líquido (igual ao custo médio do Omie)": entra como está, sem tirar
+ *     créditos; não leva dados fiscais da compra (UF, PTA, importada, tipo de fornecedor e IPI ficam `null`);
+ *   - `NOTA` — "Valor da nota, com impostos": junto dos dados fiscais da compra (UF do fornecedor,
+ *     fornecedor de MG com PTA, mercadoria importada, tipo de fornecedor e IPI %), e os créditos
+ *     de IPI e PIS/COFINS saem pelas regras de "Impostos na compra". Registro antigo = `NOTA`.
+ * - O valor é obrigatório na gravação (decisão de 26/11/2026: não há mais item "estimado";
+ *   o custo do Omie já vem líquido). Registro antigo com `valor = null` vale como "sem custo manual".
  * - Prioridade: manual desta simulação > manual salvo > Omie > sem custo. Manual salvo diferente do
  *   Omie: valem os dois na tela (aviso azul) e, até o operador escolher, vale o manual.
  * - Não há mais custo manual de GGF (decisão de 2026-11-25: sem GGF separado).
@@ -46,11 +50,38 @@ export interface DadosFiscaisCompra {
   ipiPercentual: number | null;
 }
 
-export interface CustoManual extends DadosFiscaisCompra {
+/** `LIQUIDO` = custo líquido, como o custo médio do Omie; `NOTA` = valor da nota, com impostos. */
+export type TipoValorCusto = 'LIQUIDO' | 'NOTA';
+export const TIPOS_VALOR_CUSTO: readonly TipoValorCusto[] = ['LIQUIDO', 'NOTA'];
+
+interface CustoManualComum {
   /** Código do componente (maiúsculas). */
   codigo: string;
-  /** Valor unitário da nota, COM impostos. `null` só em registro antigo (= sem custo manual). */
-  valorNota: number | null;
+  /** Valor unitário (líquido ou da nota, conforme `tipoValor`). `null` só em registro antigo (= sem custo manual). */
+  valor: number | null;
+}
+
+/** Valor da nota, COM impostos, e os dados fiscais da compra para tirar os créditos. */
+export interface CustoManualNota extends CustoManualComum, DadosFiscaisCompra {
+  tipoValor: 'NOTA';
+}
+
+/** Custo líquido (igual ao custo médio do Omie): sem dados fiscais da compra, sem crédito. */
+export interface CustoManualLiquido extends CustoManualComum {
+  tipoValor: 'LIQUIDO';
+  ufFornecedor: null;
+  diferimentoPta: null;
+  mercadoriaImportada: null;
+  tipoFornecedor: null;
+  ipiPercentual: null;
+}
+
+export type CustoManual = CustoManualNota | CustoManualLiquido;
+
+/** Os dados fiscais da compra de um custo manual (`null` no custo líquido). */
+export function dadosFiscaisDoCusto(m: CustoManual): DadosFiscaisCompra | null {
+  if (m.tipoValor === 'LIQUIDO') return null;
+  return { ufFornecedor: m.ufFornecedor, diferimentoPta: m.diferimentoPta, mercadoriaImportada: m.mercadoriaImportada, tipoFornecedor: m.tipoFornecedor, ipiPercentual: m.ipiPercentual };
 }
 
 const CODIGO_VALIDO = /^[A-Za-z0-9._-]{1,60}$/;
@@ -89,14 +120,22 @@ function exigirBooleano(valor: unknown, nome: string): boolean {
   return valor;
 }
 
-function validarValorNota(valor: unknown): number {
-  if (valor === null) throw new ErroValidacao('Valor da nota é obrigatório.');
+function validarValor(valor: unknown, tipo: TipoValorCusto): number {
+  const nome = tipo === 'LIQUIDO' ? 'Custo líquido' : 'Valor da nota';
+  if (valor === null) throw new ErroValidacao(`${nome} é obrigatório.`);
   if (typeof valor !== 'number' || !Number.isFinite(valor) || valor <= 0) {
-    throw new ErroValidacao('Valor da nota deve ser um número maior que zero.');
+    throw new ErroValidacao(`${nome} deve ser um número maior que zero.`);
   }
-  if (valor > VALOR_NOTA_MAXIMO) throw new ErroValidacao(`Valor da nota acima do limite (R$ ${VALOR_NOTA_MAXIMO.toLocaleString('pt-BR')}).`);
-  if (casasDecimais(valor) > 6) throw new ErroValidacao('Valor da nota com mais de 6 casas decimais.');
+  if (valor > VALOR_NOTA_MAXIMO) throw new ErroValidacao(`${nome} acima do limite (R$ ${VALOR_NOTA_MAXIMO.toLocaleString('pt-BR')}).`);
+  if (casasDecimais(valor) > 6) throw new ErroValidacao(`${nome} com mais de 6 casas decimais.`);
   return valor;
+}
+
+function validarTipoValor(valor: unknown): TipoValorCusto {
+  if (typeof valor !== 'string' || !(TIPOS_VALOR_CUSTO as readonly string[]).includes(valor)) {
+    throw new ErroValidacao('Tipo de valor do custo manual inválido (LIQUIDO = custo líquido, igual ao custo médio do Omie; NOTA = valor da nota, com impostos).');
+  }
+  return valor as TipoValorCusto;
 }
 
 function validarIpiPercentual(valor: unknown): number | null {
@@ -129,13 +168,24 @@ export function validarDadosFiscais(o: Record<string, unknown>): DadosFiscaisCom
   return { ufFornecedor, diferimentoPta, mercadoriaImportada, tipoFornecedor, ipiPercentual };
 }
 
-const CHAVES_CUSTO = ['valorNota', 'ufFornecedor', 'diferimentoPta', 'mercadoriaImportada', 'tipoFornecedor', 'ipiPercentual'] as const;
+const CHAVES_FISCAIS = ['ufFornecedor', 'diferimentoPta', 'mercadoriaImportada', 'tipoFornecedor', 'ipiPercentual'] as const;
+const CHAVES_CUSTO = ['tipoValor', 'valor', ...CHAVES_FISCAIS] as const;
 
 /** Custo manual (o código vem da URL). */
 export function validarCustoManual(codigo: unknown, valor: unknown): CustoManual {
   const cod = validarCodigoComponente(codigo);
   const o = exigirObjetoComChaves(valor, CHAVES_CUSTO, 'Custo manual');
-  return { codigo: cod, valorNota: validarValorNota(o.valorNota), ...validarDadosFiscais(o) };
+  const tipoValor = validarTipoValor(o.tipoValor);
+  const v = validarValor(o.valor, tipoValor);
+  if (tipoValor === 'LIQUIDO') {
+    // Explícito: dado fiscal mandado com o custo líquido não entra em conta nenhuma — recusa, nunca ignora.
+    const preenchidos = CHAVES_FISCAIS.filter((k) => o[k] !== null);
+    if (preenchidos.length > 0) {
+      throw new ErroValidacao(`Custo líquido não leva dados fiscais da compra (não há crédito a tirar): deixe vazio(s) ${preenchidos.join(', ')}.`);
+    }
+    return { codigo: cod, tipoValor, valor: v, ufFornecedor: null, diferimentoPta: null, mercadoriaImportada: null, tipoFornecedor: null, ipiPercentual: null };
+  }
+  return { codigo: cod, tipoValor, valor: v, ...validarDadosFiscais(o) };
 }
 
 function validarVersao(valor: unknown): number | null {
@@ -219,7 +269,7 @@ export interface EntradaResolucaoCusto {
   escolhaConflito?: 'MANUAL' | 'OMIE' | null;
   /**
    * Custo LÍQUIDO do manual salvo (sem os créditos), para comparar com o `nCMC`, que já é líquido
-   * (decisão de 26/11/2026). Ausente = compara o valor da nota (só para chamadas sem tabela fiscal).
+   * (decisão de 26/11/2026). Ausente = compara o valor digitado. Ignorado no custo LÍQUIDO (o valor já é líquido).
    */
   liquidoManualSalvo?: number | null;
 }
@@ -227,16 +277,21 @@ export interface EntradaResolucaoCusto {
 export interface CustoResolvido {
   codigo: string;
   origem: OrigemCusto;
-  /** Valor unitário com impostos que entra no cálculo (`null` = sem custo, entra como zero). */
+  /** Valor unitário que entra no cálculo (`null` = sem custo, entra como zero). */
   valorUnitario: number | null;
-  /** Dados fiscais informados pelo operador (do manual da simulação ou do salvo), se houver. */
+  /**
+   * Tipo do valor do custo manual usado (`LIQUIDO` entra como está; `NOTA` tira os créditos).
+   * `null` quando vale o custo do Omie (já líquido) ou não há custo.
+   */
+  tipoValor: TipoValorCusto | null;
+  /** Dados fiscais informados pelo operador (do manual da simulação ou do salvo), se houver. `null` no custo líquido. */
   dadosFiscais: DadosFiscaisCompra | null;
   /**
    * Manual salvo e Omie com valores diferentes (comparando LÍQUIDO com líquido): a tela mostra os
-   * dois para o operador escolher. `valorManual` = valor da nota (com impostos);
-   * `valorManualLiquido` = o mesmo sem os créditos; `valorOmie` = nCMC (já líquido).
+   * dois para o operador escolher. `valorManual` = valor digitado (líquido ou da nota, conforme
+   * `tipoValorManual`); `valorManualLiquido` = o mesmo sem os créditos; `valorOmie` = nCMC (já líquido).
    */
-  conflito: { valorManual: number; valorManualLiquido: number; valorOmie: number; escolhido: 'MANUAL' | 'OMIE' } | null;
+  conflito: { valorManual: number; valorManualLiquido: number; tipoValorManual: TipoValorCusto; valorOmie: number; escolhido: 'MANUAL' | 'OMIE' } | null;
   avisos: Aviso[];
 }
 
@@ -262,28 +317,43 @@ export function resolverCustoItem(entrada: EntradaResolucaoCusto): CustoResolvid
   const escolha = escolhaPedida === 'OMIE' && omie === null ? null : escolhaPedida;
   const salvo = entrada.manualSalvo;
   const simulacao = entrada.manualSimulacao;
-  const dadosFiscais = simulacao ?? salvo;
-  const fiscais = (m: CustoManual | null): DadosFiscaisCompra | null =>
-    m === null
-      ? null
-      : { ufFornecedor: m.ufFornecedor, diferimentoPta: m.diferimentoPta, mercadoriaImportada: m.mercadoriaImportada, tipoFornecedor: m.tipoFornecedor, ipiPercentual: m.ipiPercentual };
+  // Dados fiscais mostrados com o item: os do manual que está valendo (simulação > salvo).
+  const fiscaisDoManual = (() => {
+    const m = simulacao ?? salvo;
+    return m === null ? null : dadosFiscaisDoCusto(m);
+  })();
 
-  if (simulacao !== null && simulacao.valorNota !== null) {
-    return { codigo, origem: 'MANUAL_SIMULACAO', valorUnitario: simulacao.valorNota, dadosFiscais: fiscais(simulacao), conflito: null, avisos: [] };
+  if (simulacao !== null && simulacao.valor !== null) {
+    return {
+      codigo,
+      origem: 'MANUAL_SIMULACAO',
+      valorUnitario: simulacao.valor,
+      tipoValor: simulacao.tipoValor,
+      dadosFiscais: dadosFiscaisDoCusto(simulacao),
+      conflito: null,
+      avisos: [],
+    };
   }
 
-  const manual = salvo?.valorNota ?? null;
-  const manualLiquido = manual === null ? null : (entrada.liquidoManualSalvo ?? manual);
-  if (manual !== null && manualLiquido !== null && omie !== null && Math.abs(manualLiquido - omie) > TOLERANCIA_CONFLITO) {
+  const manual = salvo?.valor ?? null;
+  const tipoSalvo = salvo?.tipoValor ?? null;
+  // Custo líquido digitado já é comparável ao nCMC; valor da nota precisa do líquido calculado (sem os créditos).
+  const manualLiquido = manual === null ? null : tipoSalvo === 'LIQUIDO' ? manual : (entrada.liquidoManualSalvo ?? manual);
+  if (salvo !== null && manual !== null && manualLiquido !== null && omie !== null && Math.abs(manualLiquido - omie) > TOLERANCIA_CONFLITO) {
     const escolhido = escolha ?? 'MANUAL';
     const textoManual =
-      manualLiquido === manual ? dinheiro(manual) : `${dinheiro(manual)} com impostos (${dinheiro(manualLiquido)} sem os créditos)`;
+      salvo.tipoValor === 'LIQUIDO'
+        ? `${dinheiro(manual)} (líquido)`
+        : manualLiquido === manual
+          ? `${dinheiro(manual)} com impostos (sem crédito calculado)`
+          : `${dinheiro(manual)} com impostos (${dinheiro(manualLiquido)} sem os créditos)`;
     return {
       codigo,
       origem: escolhido === 'OMIE' ? 'OMIE' : 'MANUAL_SALVO',
       valorUnitario: escolhido === 'OMIE' ? omie : manual,
-      dadosFiscais: fiscais(dadosFiscais),
-      conflito: { valorManual: manual, valorManualLiquido: manualLiquido, valorOmie: omie, escolhido },
+      tipoValor: escolhido === 'OMIE' ? null : salvo.tipoValor,
+      dadosFiscais: fiscaisDoManual,
+      conflito: { valorManual: manual, valorManualLiquido: manualLiquido, tipoValorManual: salvo.tipoValor, valorOmie: omie, escolhido },
       avisos: [
         {
           nivel: 'AZUL',
@@ -301,7 +371,8 @@ export function resolverCustoItem(entrada: EntradaResolucaoCusto): CustoResolvid
       codigo,
       origem: 'SEM_CUSTO',
       valorUnitario: null,
-      dadosFiscais: fiscais(dadosFiscais),
+      tipoValor: null,
+      dadosFiscais: fiscaisDoManual,
       conflito: null,
       avisos: [
         {
@@ -313,7 +384,9 @@ export function resolverCustoItem(entrada: EntradaResolucaoCusto): CustoResolvid
       ],
     };
   }
-  if (manual !== null) return { codigo, origem: 'MANUAL_SALVO', valorUnitario: manual, dadosFiscais: fiscais(dadosFiscais), conflito: null, avisos: [] };
-  if (omie !== null) return { codigo, origem: 'OMIE', valorUnitario: omie, dadosFiscais: fiscais(dadosFiscais), conflito: null, avisos: [] };
-  return { codigo, origem: 'SEM_CUSTO', valorUnitario: null, dadosFiscais: fiscais(dadosFiscais), conflito: null, avisos: [] };
+  if (salvo !== null && manual !== null) {
+    return { codigo, origem: 'MANUAL_SALVO', valorUnitario: manual, tipoValor: salvo.tipoValor, dadosFiscais: fiscaisDoManual, conflito: null, avisos: [] };
+  }
+  if (omie !== null) return { codigo, origem: 'OMIE', valorUnitario: omie, tipoValor: null, dadosFiscais: fiscaisDoManual, conflito: null, avisos: [] };
+  return { codigo, origem: 'SEM_CUSTO', valorUnitario: null, tipoValor: null, dadosFiscais: fiscaisDoManual, conflito: null, avisos: [] };
 }

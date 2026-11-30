@@ -68,7 +68,8 @@ function calcular(e: EntradaCalculo, d: DadosOmieProduto, extra: Partial<DadosDo
 
 const manual = (codigo: string, sobrescrever: Partial<CustoManual> = {}): CustoManual => ({
   codigo,
-  valorNota: 112,
+  tipoValor: 'NOTA',
+  valor: 112,
   ufFornecedor: 'MG',
   diferimentoPta: true,
   mercadoriaImportada: false,
@@ -208,6 +209,14 @@ describe('cálculo completo do produto (etapa 5)', () => {
     expect(r.custo!.custoLiquido).toBeCloseTo(90.75, 10);
   });
 
+  it('custo "só nesta simulação" como LÍQUIDO: entra como está, sem crédito (igual a um nCMC do mesmo valor)', () => {
+    const liquido: CustoManual = { codigo: 'MP1', tipoValor: 'LIQUIDO', valor: 90.75, ufFornecedor: null, diferimentoPta: null, mercadoriaImportada: null, tipoFornecedor: null, ipiPercentual: null };
+    const r = calcular(entrada({ custosSimulacao: [liquido] }), dados({ MP1: { custoMedio: 50 } }));
+    expect(r.itens[0]).toMatchObject({ origem: 'MANUAL_SIMULACAO', fonteCreditos: 'MANUAL_LIQUIDO', custoLiquidoUnitario: 90.75 });
+    const comoOmie = calcular(entrada(), dados({ MP1: { custoMedio: 90.75 } }));
+    expect(r.precos!.piso.preco).toBeCloseTo(comoOmie.precos!.piso.preco, 10);
+  });
+
   it('modo reverso: alvo abaixo do piso tem tarja vermelha no bloco do reverso, sem bloquear o preço principal', () => {
     const r = calcular(entrada({ precoAlvo: 130 }), dados({ MP1: { custoMedio: 90.75 } }));
     expect(r.reverso).toMatchObject({ abaixoDoPiso: true });
@@ -253,7 +262,7 @@ describe('validação estrita da entrada do cálculo (POST)', () => {
       { cliente: { uf: 'EX', contribuinte: true, comPta: false } },
       { cliente: { uf: 'SP', contribuinte: 'S', comPta: false } },
       { custosSimulacao: [manual('MP1'), manual('mp1')] },
-      { custosSimulacao: [{ ...manual('MP1'), valorNota: null }] },
+      { custosSimulacao: [{ ...manual('MP1'), valor: null }] },
       { escolhas: { MP1: 'X' } },
       { escolhas: [] },
     ];

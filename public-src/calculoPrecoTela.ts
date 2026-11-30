@@ -39,10 +39,10 @@ interface ItemCusto {
   quantidade: number;
   descricao: string | null;
   origem: 'MANUAL_SIMULACAO' | 'MANUAL_SALVO' | 'OMIE' | 'SEM_CUSTO';
-  fonteCreditos: 'OMIE_LIQUIDO' | 'DADOS_MANUAIS' | 'SEM_DADOS_FISCAIS' | 'SEM_CUSTO';
+  fonteCreditos: 'OMIE_LIQUIDO' | 'MANUAL_LIQUIDO' | 'DADOS_MANUAIS' | 'SEM_DADOS_FISCAIS' | 'SEM_CUSTO';
   custoBrutoUnitario: number | null;
   custoLiquidoUnitario: number | null;
-  conflito: { valorManual: number; valorManualLiquido: number; valorOmie: number; escolhido: 'MANUAL' | 'OMIE' } | null;
+  conflito: { valorManual: number; valorManualLiquido: number; tipoValorManual: 'LIQUIDO' | 'NOTA'; valorOmie: number; escolhido: 'MANUAL' | 'OMIE' } | null;
 }
 interface Resultado {
   produto: { codigo: string; descricao: string | null; ncm: string | null };
@@ -273,7 +273,7 @@ export function inicializarCalculoPreco(): { ativar: () => void } {
       celula(tr, ORIGEM[item.origem]);
       celula(tr, item.custoBrutoUnitario === null ? '—' : reais(item.custoBrutoUnitario));
       const creditos =
-        item.fonteCreditos === 'OMIE_LIQUIDO'
+        item.fonteCreditos === 'OMIE_LIQUIDO' || item.fonteCreditos === 'MANUAL_LIQUIDO'
           ? 'já líquido'
           : item.custoBrutoUnitario === null
             ? '—'
@@ -314,7 +314,8 @@ export function inicializarCalculoPreco(): { ativar: () => void } {
           campo.value = item.codigo;
           campo.dispatchEvent(new Event('input'));
           campo.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          (document.getElementById('precificacao-custo-valor') as HTMLInputElement | null)?.focus();
+          // Primeiro o tipo do valor (líquido ou da nota): a escolha muda os campos e a conta.
+          (document.getElementById('precificacao-custo-tipo-valor') as HTMLSelectElement | null)?.focus();
         });
         acoes.appendChild(botao);
       }

@@ -204,7 +204,7 @@ export function inicializarCalculoPreco() {
             celula(tr, item.quantidade.toLocaleString('pt-BR', { maximumFractionDigits: 6 }));
             celula(tr, ORIGEM[item.origem]);
             celula(tr, item.custoBrutoUnitario === null ? '—' : reais(item.custoBrutoUnitario));
-            const creditos = item.fonteCreditos === 'OMIE_LIQUIDO'
+            const creditos = item.fonteCreditos === 'OMIE_LIQUIDO' || item.fonteCreditos === 'MANUAL_LIQUIDO'
                 ? 'já líquido'
                 : item.custoBrutoUnitario === null
                     ? '—'
@@ -244,7 +244,8 @@ export function inicializarCalculoPreco() {
                     campo.value = item.codigo;
                     campo.dispatchEvent(new Event('input'));
                     campo.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                    document.getElementById('precificacao-custo-valor')?.focus();
+                    // Primeiro o tipo do valor (líquido ou da nota): a escolha muda os campos e a conta.
+                    document.getElementById('precificacao-custo-tipo-valor')?.focus();
                 });
                 acoes.appendChild(botao);
             }

@@ -8,29 +8,31 @@
  * 2. Créditos:
  *    - custo do OMIE (`nCMC`): JÁ VEM LÍQUIDO dos impostos recuperáveis (aba "Custo de Estoque" do
  *      recebimento de NF-e — decisão de 26/11/2026). Entra como está, SEM crédito nenhum;
- *    - custo MANUAL (valor da nota, com impostos): tira IPI e PIS/COFINS pelos dados fiscais
+ *    - custo MANUAL "Custo líquido" (decisão de 30/11/2026): entra como está, sem crédito, como o nCMC;
+ *    - custo MANUAL "Valor da nota, com impostos": tira IPI e PIS/COFINS pelos dados fiscais
  *      digitados com ele (`custoDaCompraSemNota`); o ICMS fica no custo. Indústria normal sem IPI
  *      informado usa a tabela NCM → IPI; NCM vazio ou fora da tabela = sem crédito (tarja amarela
  *      `ITEM_SEM_NCM_IPI`, gerada por `calcularCusto`);
- *    - custo manual sem UF/tipo de fornecedor (INALCANÇÁVEL hoje: `resolverCustoItem` sempre devolve
- *      os dados fiscais do manual, e a gravação exige UF e tipo; fica como defesa): pelo valor
+ *    - valor da nota sem UF/tipo de fornecedor (INALCANÇÁVEL hoje: `resolverCustoItem` sempre devolve
+ *      os dados fiscais do manual "NOTA", e a validação exige UF e tipo nele; fica como defesa): pelo valor
  *      BRUTO, sem crédito, com tarja amarela `ITEM_SEM_DADOS_FISCAIS` (o preço sai alto, nunca baixo).
  */
 
 import type { Aviso } from './avisos.js';
 import type { ItemCusto } from './calculo.js';
 import type { DadosOmieProduto } from './coletaOmie.js';
-import { custoDaCompraSemNota, resolverCustoItem, type CustoManual, type OrigemCusto } from './custoManual.js';
+import { custoDaCompraSemNota, resolverCustoItem, type CustoManual, type CustoResolvido, type OrigemCusto } from './custoManual.js';
 import { aliquotaIpiDoNcm, paraParametrosDoCalculo, type TabelaFiscal } from './parametrosFiscais.js';
 
 /**
  * Como saiu o custo líquido do item:
  * - `OMIE_LIQUIDO`: custo médio do Omie, já sem os impostos recuperáveis (sem crédito aplicado);
- * - `DADOS_MANUAIS`: custo manual com os créditos pelos dados fiscais digitados;
- * - `SEM_DADOS_FISCAIS`: custo manual sem UF/tipo de fornecedor (bruto, sem crédito);
+ * - `MANUAL_LIQUIDO`: custo manual digitado como líquido (igual ao custo médio do Omie), sem crédito;
+ * - `DADOS_MANUAIS`: custo manual digitado como valor da nota, com os créditos pelos dados fiscais;
+ * - `SEM_DADOS_FISCAIS`: valor da nota sem UF/tipo de fornecedor (bruto, sem crédito);
  * - `SEM_CUSTO`: sem custo.
  */
-export type FonteCreditos = 'OMIE_LIQUIDO' | 'DADOS_MANUAIS' | 'SEM_DADOS_FISCAIS' | 'SEM_CUSTO';
+export type FonteCreditos = 'OMIE_LIQUIDO' | 'MANUAL_LIQUIDO' | 'DADOS_MANUAIS' | 'SEM_DADOS_FISCAIS' | 'SEM_CUSTO';
 
 export interface ItemCustoMontado extends ItemCusto {
   descricao: string | null;
@@ -40,7 +42,7 @@ export interface ItemCustoMontado extends ItemCusto {
   /** Alíquotas usadas nos créditos do custo manual (fração); `null` = sem crédito calculado. */
   aliquotaIpi: number | null;
   aliquotaIcms: number | null;
-  conflito: { valorManual: number; valorManualLiquido: number; valorOmie: number; escolhido: 'MANUAL' | 'OMIE' } | null;
+  conflito: CustoResolvido['conflito'];
 }
 
 export interface EntradaMontagem {
@@ -69,14 +71,17 @@ export function montarCusto(entrada: EntradaMontagem): ResultadoMontagem {
     const chave = folha.codigo.toUpperCase();
     const comp = dados.componentes[chave] ?? null;
     const salvo = entrada.manuaisSalvos.get(chave) ?? null;
-    // O nCMC é líquido: o conflito compara com o manual JÁ SEM os créditos (sem IPI conhecido, sem crédito).
+    // O nCMC é líquido: o conflito compara com o manual JÁ SEM os créditos (sem IPI conhecido, sem
+    // crédito). Custo manual LÍQUIDO já é comparável: entra como está.
     const liquidoManualSalvo =
-      salvo === null || salvo.valorNota === null
+      salvo === null || salvo.valor === null
         ? null
-        : (() => {
-            const c = custoDaCompraSemNota(salvo.valorNota, salvo, aliquotaIpiDoNcm(tabela, comp?.ncm ?? null), parametros.compra, parametros.pisCofins);
-            return c.custoLiquidoUnitario ?? c.custoBrutoUnitario;
-          })();
+        : salvo.tipoValor === 'LIQUIDO'
+          ? salvo.valor
+          : (() => {
+              const c = custoDaCompraSemNota(salvo.valor, salvo, aliquotaIpiDoNcm(tabela, comp?.ncm ?? null), parametros.compra, parametros.pisCofins);
+              return c.custoLiquidoUnitario ?? c.custoBrutoUnitario;
+            })();
     const r = resolverCustoItem({
       codigo: folha.codigo,
       custoOmie: comp?.custoMedio ?? null,
@@ -108,13 +113,19 @@ export function montarCusto(entrada: EntradaMontagem): ResultadoMontagem {
       continue;
     }
 
+    if (r.tipoValor === 'LIQUIDO') {
+      // Custo manual líquido (igual ao custo médio do Omie): entra como está, sem crédito nenhum.
+      itens.push({ ...base, custoBrutoUnitario: r.valorUnitario, custoLiquidoUnitario: r.valorUnitario, fonteCreditos: 'MANUAL_LIQUIDO', aliquotaIpi: null, aliquotaIcms: null });
+      continue;
+    }
+
     if (r.dadosFiscais !== null) {
       const c = custoDaCompraSemNota(r.valorUnitario, r.dadosFiscais, aliquotaIpiDoNcm(tabela, ncm), parametros.compra, parametros.pisCofins);
       itens.push({ ...base, custoBrutoUnitario: c.custoBrutoUnitario, custoLiquidoUnitario: c.custoLiquidoUnitario, fonteCreditos: 'DADOS_MANUAIS', aliquotaIpi: c.aliquotaIpi, aliquotaIcms: c.aliquotaIcms });
       continue;
     }
 
-    // Custo manual sem UF/tipo de fornecedor: pelo bruto, sem crédito (explícito, nunca adivinhado).
+    // Valor da nota sem UF/tipo de fornecedor: pelo bruto, sem crédito (explícito, nunca adivinhado).
     itens.push({ ...base, custoBrutoUnitario: r.valorUnitario, custoLiquidoUnitario: r.valorUnitario, fonteCreditos: 'SEM_DADOS_FISCAIS', aliquotaIpi: null, aliquotaIcms: null });
     if (!semDadosAvisados.has(chave)) {
       semDadosAvisados.add(chave);

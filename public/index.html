@@ -1405,8 +1405,10 @@ OBSERVACOES: Entrega em horário comercial.</pre>
     <section id="precificacao-secao-custos-manuais" class="painel-usuarios">
       <h2 class="titulo-secao">Custos manuais</h2>
       <p class="filtro-data-legenda">
-        Para item sem custo no Omie ou com custo errado. Digite o valor unitário como na nota de compra, <strong>com impostos</strong>:
-        os créditos (IPI e PIS/COFINS) saem sozinhos. Salvo aqui, vale nos próximos cálculos, na frente do custo do Omie. Nunca é gravado no Omie.
+        Para item sem custo no Omie ou com custo errado. Escolha o tipo do valor:
+        <strong>custo líquido</strong> (igual ao custo médio do Omie) entra como está, sem tirar crédito;
+        <strong>valor da nota, com impostos</strong> pede os dados da compra, e os créditos (IPI e PIS/COFINS) saem sozinhos.
+        Salvo aqui, vale nos próximos cálculos, na frente do custo do Omie. Nunca é gravado no Omie.
         O custo do Omie já vem sem os impostos recuperáveis e entra como está, sem crédito.
       </p>
       <form id="precificacao-form-custo-manual" autocomplete="off" novalidate>
@@ -1417,18 +1419,26 @@ OBSERVACOES: Entrega em horário comercial.</pre>
             <input id="precificacao-custo-codigo" type="text" maxlength="60" required placeholder="ex.: MP00000045" />
           </div>
           <div class="campo-filtro">
-            <label for="precificacao-custo-valor">Valor da nota (unitário, com impostos)</label>
+            <label for="precificacao-custo-tipo-valor">Tipo do valor</label>
+            <select id="precificacao-custo-tipo-valor" required>
+              <option value="">Escolha…</option>
+              <option value="LIQUIDO">Custo líquido (igual ao custo médio do Omie)</option>
+              <option value="NOTA">Valor da nota, com impostos</option>
+            </select>
+          </div>
+          <div class="campo-filtro">
+            <label for="precificacao-custo-valor" id="precificacao-custo-valor-rotulo">Valor (unitário)</label>
             <input id="precificacao-custo-valor" type="text" inputmode="decimal" required placeholder="ex.: 12,86" />
             <div id="precificacao-custo-sugestao" hidden>
               <small id="precificacao-custo-sugestao-texto" class="filtro-data-legenda"></small>
               <button type="button" id="precificacao-custo-sugestao-usar" class="botao-secundario">Usar sugestão</button>
             </div>
           </div>
-          <div class="campo-filtro">
+          <div class="campo-filtro" id="precificacao-custo-campo-uf" data-fiscal>
             <label for="precificacao-custo-uf">UF do fornecedor</label>
             <select id="precificacao-custo-uf" required></select>
           </div>
-          <div class="campo-filtro" id="precificacao-custo-campo-pta">
+          <div class="campo-filtro" id="precificacao-custo-campo-pta" data-fiscal>
             <label for="precificacao-custo-pta">Fornecedor de MG com PTA?</label>
             <select id="precificacao-custo-pta">
               <option value="">Escolha…</option>
@@ -1436,14 +1446,14 @@ OBSERVACOES: Entrega em horário comercial.</pre>
               <option value="nao">Não (ICMS destacado, alíquota interna de MG — é custo)</option>
             </select>
           </div>
-          <div class="campo-filtro" id="precificacao-custo-campo-importada" hidden>
+          <div class="campo-filtro" id="precificacao-custo-campo-importada" data-fiscal hidden>
             <label for="precificacao-custo-importada">Mercadoria importada?</label>
             <select id="precificacao-custo-importada">
               <option value="nao">Não (ICMS 12%)</option>
               <option value="sim">Sim (ICMS 4%)</option>
             </select>
           </div>
-          <div class="campo-filtro">
+          <div class="campo-filtro" id="precificacao-custo-campo-tipo" data-fiscal>
             <label for="precificacao-custo-tipo">Tipo de fornecedor</label>
             <select id="precificacao-custo-tipo">
               <option value="INDUSTRIA_NORMAL">Indústria normal (Lucro Real/Presumido)</option>
@@ -1451,7 +1461,7 @@ OBSERVACOES: Entrega em horário comercial.</pre>
               <option value="COMERCIO">Comércio/distribuidor</option>
             </select>
           </div>
-          <div class="campo-filtro">
+          <div class="campo-filtro" id="precificacao-custo-campo-ipi" data-fiscal>
             <label for="precificacao-custo-ipi">IPI %</label>
             <input id="precificacao-custo-ipi" type="text" inputmode="decimal" aria-describedby="precificacao-custo-ipi-dica" />
             <small id="precificacao-custo-ipi-dica" class="filtro-data-legenda"></small>
@@ -1467,7 +1477,7 @@ OBSERVACOES: Entrega em horário comercial.</pre>
           <thead>
             <tr>
               <th scope="col">Código</th>
-              <th scope="col">Valor da nota</th>
+              <th scope="col">Valor</th>
               <th scope="col">UF</th>
               <th scope="col">PTA / importada</th>
               <th scope="col">Tipo de fornecedor</th>
